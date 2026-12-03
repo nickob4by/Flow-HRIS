@@ -174,7 +174,7 @@ export function EmployeesTab() {
         <div>
           <h2 className="text-xl font-bold tracking-tight text-[var(--ink)]">Employees</h2>
           <p className="text-sm text-[var(--ink-muted)]">
-            Master directory with PH statutory IDs (SSS, PhilHealth, Pag-IBIG, TIN), rates, shifts, and Kiosk PINs
+            Master directory with PH statutory IDs (SSS, PhilHealth, Pag-IBIG, TIN), rates, and Kiosk PINs
           </p>
         </div>
         <button
@@ -233,7 +233,7 @@ export function EmployeesTab() {
             <tr>
               <th className="px-4 py-3">Employee ({filteredEmployees.length})</th>
               <th className="px-4 py-3">Dept / Position</th>
-              <th className="px-4 py-3">Rate &amp; Shift</th>
+              <th className="px-4 py-3">Pay Rate</th>
               <th className="px-4 py-3">PH Statutory IDs</th>
               <th className="px-4 py-3">Leave Credits</th>
               <th className="px-4 py-3">PIN</th>
@@ -273,9 +273,11 @@ export function EmployeesTab() {
                         /{emp.pay_basis === 'daily' ? 'day' : 'mo'}
                       </span>
                     </p>
-                    <p className="text-xs font-mono text-[var(--ink-muted)]">
-                      {emp.shift_start}–{emp.shift_end}
-                    </p>
+                    {emp.allowance_per_cutoff > 0 && (
+                      <p className="text-xs font-mono text-[var(--ink-muted)]">
+                        +{formatPeso(emp.allowance_per_cutoff)}/cutoff
+                      </p>
+                    )}
                   </td>
                   <td className="px-4 py-3.5 text-xs font-mono text-[var(--ink-secondary)] space-y-0.5">
                     <div>SSS: {emp.sss_no || '—'}</div>
@@ -461,25 +463,7 @@ export function EmployeesTab() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">Shift Start</label>
-                  <input
-                    type="time"
-                    value={form.shift_start}
-                    onChange={(e) => setForm({ ...form, shift_start: e.target.value })}
-                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">Shift End</label>
-                  <input
-                    type="time"
-                    value={form.shift_end}
-                    onChange={(e) => setForm({ ...form, shift_end: e.target.value })}
-                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
-                  />
-                </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="block text-xs font-semibold text-[var(--ink-secondary)]">Hire Date</label>
                   <input
