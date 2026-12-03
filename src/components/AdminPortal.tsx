@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -96,13 +96,41 @@ interface AdminPortalProps {
 
 export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
   const [tab, setTab] = useState<AdminTab>('dashboard');
+  const [tabDir, setTabDir] = useState<'down' | 'up'>('down');
   const [dash, setDash] = useState<DashboardData | null>(null);
   const [rosterFilter, setRosterFilter] = useState<RosterFilter>('all');
   const [dtrFocus, setDtrFocus] = useState<{ employeeId: number; workDate: string } | null>(null);
+  const sidebarBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const [sidebarPill, setSidebarPill] = useState<{ top: number; height: number } | null>(null);
+
+  const tabOrder: AdminTab[] = [
+    'dashboard',
+    'employees',
+    'schedules',
+    'dtr',
+    'payroll',
+    'approvals',
+    'holidays',
+    'settings',
+  ];
+
+  const switchTab = (next: AdminTab) => {
+    if (next === tab) return;
+    setTabDir(tabOrder.indexOf(next) >= tabOrder.indexOf(tab) ? 'down' : 'up');
+    setTab(next);
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  };
+
+  useLayoutEffect(() => {
+    const el = sidebarBtnRefs.current[tab];
+    if (el) {
+      setSidebarPill({ top: el.offsetTop, height: el.offsetHeight });
+    }
+  }, [tab]);
 
   const openDtrFor = (employeeId: number, workDate: string) => {
     setDtrFocus({ employeeId, workDate });
-    setTab('dtr');
+    switchTab('dtr');
   };
 
   const refreshDash = () => {
@@ -197,24 +225,40 @@ export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
           <ThemeToggle compact />
         </div>
 
-        <nav className="flex-1 space-y-0.5 p-3 overflow-y-auto">
+        <nav className="relative flex-1 space-y-0.5 p-3 overflow-y-auto">
+          {sidebarPill && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute left-3 right-3 rounded-lg bg-[var(--surface)] shadow-xs ring-1 ring-[var(--border)] transition-[transform,height] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none"
+              style={{
+                top: 0,
+                transform: `translate3d(0, ${sidebarPill.top}px, 0)`,
+                height: `${sidebarPill.height}px`,
+              }}
+            />
+          )}
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
             return (
               <button
                 key={item.id}
+                ref={(node) => {
+                  sidebarBtnRefs.current[item.id] = node;
+                }}
                 type="button"
-                onClick={() => setTab(item.id)}
-                className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-sm font-medium transition ${
+                onClick={() => switchTab(item.id)}
+                className={`relative z-10 flex w-full items-center justify-between rounded-lg px-3 py-2 text-sm transition-colors duration-150 ${
                   active
-                    ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-xs ring-1 ring-[var(--border)]'
-                    : 'text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]'
+                    ? 'text-[var(--ink)] font-semibold'
+                    : 'font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]/70 hover:text-[var(--ink)]'
                 }`}
               >
                 <span className="flex items-center gap-2.5">
                   <Icon
-                    className={`h-4 w-4 ${active ? 'text-[var(--accent)]' : 'text-[var(--ink-muted)]'}`}
+                    className={`h-4 w-4 transition-colors duration-150 ${
+                      active ? 'text-[var(--accent)]' : 'text-[var(--ink-muted)]'
+                    }`}
                     aria-hidden="true"
                   />
                   {item.label}
@@ -272,7 +316,7 @@ export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setTab(item.id)}
+                onClick={() => switchTab(item.id)}
                 className={`flex-none inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold ${
                   tab === item.id
                     ? 'bg-[var(--surface)] text-[var(--ink)] ring-1 ring-[var(--border)]'
@@ -291,7 +335,8 @@ export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
         </div>
 
         <main className="mx-auto flex-1 p-5 sm:p-8 max-w-7xl w-full">
-          {tab === 'dashboard' && (
+          <div key={tab} className={tabDir === 'down' ? 'tab-enter-down' : 'tab-enter-up'}>
+            {tab === 'dashboard' && (
             <div className="space-y-6">
               {/* Header + Cutoff & Holiday Context Strip */}
               <div className="hris-page-header flex flex-wrap items-end justify-between gap-3">
@@ -614,8 +659,9 @@ export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
           )}
           {tab === 'payroll' && <PayrollTab />}
           {tab === 'approvals' && <ApprovalsTab onDecision={refreshDash} />}
-          {tab === 'holidays' && <HolidaysTab />}
-          {tab === 'settings' && <SettingsTab />}
+            {tab === 'holidays' && <HolidaysTab />}
+            {tab === 'settings' && <SettingsTab />}
+          </div>
         </main>
       </div>
     </div>

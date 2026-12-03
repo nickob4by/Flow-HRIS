@@ -40,6 +40,14 @@ interface SystemInfo {
 
 export function SettingsTab() {
   const [section, setSection] = useState<SettingsSection>('company');
+  const [sectionDir, setSectionDir] = useState<'forward' | 'backward'>('forward');
+  const sectionOrder: SettingsSection[] = ['company', 'payroll', 'departments', 'security', 'system'];
+  const switchSection = (next: SettingsSection) => {
+    if (next === section) return;
+    setSectionDir(sectionOrder.indexOf(next) >= sectionOrder.indexOf(section) ? 'forward' : 'backward');
+    setSection(next);
+    setSavedMsg('');
+  };
   const [settings, setSettings] = useState<CompanySettings | null>(null);
   const [savedMsg, setSavedMsg] = useState('');
 
@@ -319,10 +327,7 @@ export function SettingsTab() {
               type="button"
               role="tab"
               aria-selected={active}
-              onClick={() => {
-                setSection(t.id);
-                setSavedMsg('');
-              }}
+              onClick={() => switchSection(t.id)}
               className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
                 active
                   ? 'bg-[var(--surface)] text-[var(--ink)] shadow-xs ring-1 ring-[var(--border)]'
@@ -345,7 +350,11 @@ export function SettingsTab() {
       </div>
 
       {/* 1. COMPANY PROFILE */}
-      {section === 'company' && (
+      <div
+        key={section}
+        className={sectionDir === 'forward' ? 'tab-enter-right' : 'tab-enter-left'}
+      >
+        {section === 'company' && (
         <form onSubmit={handleSave} className="hris-panel space-y-5 p-6">
           <div>
             <h3 className="text-sm font-bold text-[var(--ink)]">Company Profile</h3>
@@ -1107,6 +1116,7 @@ export function SettingsTab() {
           </div>
         </div>
       )}
+      </div>
 
       <ConfirmDialog
         open={confirmRestoreOpen}

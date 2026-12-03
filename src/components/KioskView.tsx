@@ -196,6 +196,26 @@ export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
   // Verified session state
   const [session, setSession] = useState<VerifiedSession | null>(null);
   const [sessionTab, setSessionTab] = useState<'punch' | 'schedule' | 'dtr' | 'requests' | 'pin'>('punch');
+  const [sessionTabDir, setSessionTabDir] = useState<'forward' | 'backward'>('forward');
+  const kioskTabOrder = ['punch', 'schedule', 'dtr', 'requests', 'pin'] as const;
+  const kioskTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const [kioskPill, setKioskPill] = useState<{ left: number; width: number } | null>(null);
+
+  const switchSessionTab = (next: 'punch' | 'schedule' | 'dtr' | 'requests' | 'pin') => {
+    if (next === sessionTab) return;
+    const prevIdx = kioskTabOrder.indexOf(sessionTab);
+    const nextIdx = kioskTabOrder.indexOf(next);
+    setSessionTabDir(nextIdx >= prevIdx ? 'forward' : 'backward');
+    setSessionTab(next);
+  };
+
+  useLayoutEffect(() => {
+    if (!session) return;
+    const el = kioskTabRefs.current[sessionTab];
+    if (el) {
+      setKioskPill({ left: el.offsetLeft, width: el.offsetWidth });
+    }
+  }, [session, sessionTab]);
   const [punchMessage, setPunchMessage] = useState('');
   const [punchAlerts, setPunchAlerts] = useState<string[]>([]);
   const [punchError, setPunchError] = useState('');
@@ -1173,7 +1193,21 @@ export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
                 <div className="kiosk-fade-up">
                   {/* Workspace Sub-Navigation */}
                   <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] bg-[var(--surface-subtle)] px-5 py-3">
-                    <div role="tablist" aria-label="Employee kiosk sections" className="flex flex-wrap gap-1">
+                    <div
+                      role="tablist"
+                      aria-label="Employee kiosk sections"
+                      className="relative flex flex-wrap gap-1"
+                    >
+                      {kioskPill && (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute top-0 bottom-0 rounded-lg bg-[var(--surface)] shadow-xs ring-1 ring-[var(--border)] transition-[transform,width] duration-220 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none"
+                          style={{
+                            transform: `translate3d(${kioskPill.left}px, 0, 0)`,
+                            width: `${kioskPill.width}px`,
+                          }}
+                        />
+                      )}
                       {[
                         { id: 'punch' as const, label: 'Time In / Out', icon: LogIn },
                         { id: 'schedule' as const, label: 'My Schedule', icon: CalendarDays },
@@ -1186,18 +1220,21 @@ export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
                         return (
                           <button
                             key={t.id}
+                            ref={(node) => {
+                              kioskTabRefs.current[t.id] = node;
+                            }}
                             type="button"
                             role="tab"
                             aria-selected={active}
-                            onClick={() => setSessionTab(t.id)}
-                            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                            onClick={() => switchSessionTab(t.id)}
+                            className={`relative z-10 inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors duration-150 ${
                               active
-                                ? 'bg-[var(--surface)] text-[var(--ink)] shadow-xs ring-1 ring-[var(--border)]'
+                                ? 'text-[var(--ink)]'
                                 : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
                             }`}
                           >
                             <Icon
-                              className={`h-3.5 w-3.5 ${
+                              className={`h-3.5 w-3.5 transition-colors duration-150 ${
                                 active ? 'text-[var(--accent)]' : 'text-[var(--ink-muted)]'
                               }`}
                               aria-hidden="true"
@@ -1219,7 +1256,12 @@ export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
 
                   {/* TAB 1: TIME IN / OUT */}
                   {sessionTab === 'punch' && (
-                    <div className="space-y-5 p-6">
+                    <div
+                      key="tab-punch"
+                      className={`space-y-5 p-6 ${
+                        sessionTabDir === 'forward' ? 'tab-enter-right' : 'tab-enter-left'
+                      }`}
+                    >
                       {/* Today's Punch Timeline */}
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
@@ -1410,7 +1452,12 @@ export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
 
                   {/* TAB 2: MY WEEKLY SCHEDULE (Horizontal 7-Day Strip) */}
                   {sessionTab === 'schedule' && (
-                    <div className="space-y-4 p-6">
+                    <div
+                      key="tab-schedule"
+                      className={`space-y-4 p-6 ${
+                        sessionTabDir === 'forward' ? 'tab-enter-right' : 'tab-enter-left'
+                      }`}
+                    >
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <div>
                           <h2 className="text-base font-bold text-[var(--ink)]">
@@ -1583,7 +1630,12 @@ export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
 
                   {/* TAB 3: MY DTR (with easy per-row Request Edit) */}
                   {sessionTab === 'dtr' && (
-                    <div>
+                    <div
+                      key="tab-dtr"
+                      className={
+                        sessionTabDir === 'forward' ? 'tab-enter-right' : 'tab-enter-left'
+                      }
+                    >
                       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] px-5 py-3.5">
                         <div className="flex items-center gap-1.5">
                           {(
@@ -1825,7 +1877,12 @@ export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
 
                   {/* TAB 3: LEAVE REQUESTS */}
                   {sessionTab === 'requests' && (
-                    <div className="space-y-4 p-6">
+                    <div
+                      key="tab-requests"
+                      className={`space-y-4 p-6 ${
+                        sessionTabDir === 'forward' ? 'tab-enter-right' : 'tab-enter-left'
+                      }`}
+                    >
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <div>
                           <h2 className="text-base font-bold text-[var(--ink)]">Leave Request</h2>
@@ -1944,7 +2001,12 @@ export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
 
                   {/* TAB 4: CHANGE KIOSK PIN */}
                   {sessionTab === 'pin' && (
-                    <div className="space-y-4 p-6">
+                    <div
+                      key="tab-pin"
+                      className={`space-y-4 p-6 ${
+                        sessionTabDir === 'forward' ? 'tab-enter-right' : 'tab-enter-left'
+                      }`}
+                    >
                       <div>
                         <h2 className="text-base font-bold text-[var(--ink)]">
                           Change Kiosk PIN
