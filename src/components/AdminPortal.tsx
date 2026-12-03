@@ -14,7 +14,7 @@ import {
   Users,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import { formatPeso, formatTimePht } from '../lib/format';
+import { formatDurationMinutes, formatPeso, formatTimePht } from '../lib/format';
 import { ThemeToggle } from './ThemeToggle';
 import { EmployeesTab } from './admin/EmployeesTab';
 import { SchedulesTab } from './admin/SchedulesTab';
@@ -479,17 +479,17 @@ export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
                                   <span className="text-[var(--ink-muted)]">{r.department}</span>
                                   {r.late_minutes > 0 && (
                                     <span className="font-semibold text-[var(--warn)]">
-                                      Late {r.late_minutes}m
+                                      Late {formatDurationMinutes(r.late_minutes)}
                                     </span>
                                   )}
                                   {r.undertime_minutes > 0 && (
                                     <span className="font-semibold text-[var(--danger)]">
-                                      UT {r.undertime_minutes}m
+                                      UT {formatDurationMinutes(r.undertime_minutes)}
                                     </span>
                                   )}
                                   {r.auto_break && (
                                     <span className="font-medium text-[var(--info)]">
-                                      Auto {r.break_minutes}m break
+                                      Auto {formatDurationMinutes(r.break_minutes)} break
                                     </span>
                                   )}
                                 </div>

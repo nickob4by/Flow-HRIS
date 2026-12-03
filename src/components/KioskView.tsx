@@ -27,7 +27,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
-import { formatTimePht, toPhtDateString } from '../lib/format';
+import { formatDurationMinutes, formatTimePht, toPhtDateString } from '../lib/format';
 import { NotificationBanner } from './NotificationBanner';
 import { ThemeToggle } from './ThemeToggle';
 import type {
@@ -1470,12 +1470,12 @@ export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
                                       <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
                                         {autoBreak && (
                                           <span className="text-xs font-medium text-[var(--warn)]">
-                                            Auto break ({log.break_minutes}m)
+                                            Auto break ({formatDurationMinutes(log.break_minutes)})
                                           </span>
                                         )}
                                         {log.undertime_minutes > 0 && (
                                           <span className="text-xs font-medium text-[var(--danger)]">
-                                            Undertime ({log.undertime_minutes}m)
+                                            Undertime ({formatDurationMinutes(log.undertime_minutes)})
                                           </span>
                                         )}
                                         {hasApprovedOt && (

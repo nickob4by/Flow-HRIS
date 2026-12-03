@@ -10,7 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
-import { downloadCsv, formatTimePht, toPhtDateString } from '../../lib/format';
+import { downloadCsv, formatDurationMinutes, formatTimePht, toPhtDateString } from '../../lib/format';
 import { NotificationBanner } from '../NotificationBanner';
 import type { AttendanceLog, Employee } from '../../../server/types';
 
@@ -627,7 +627,7 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
                           </span>
                           {lateMinutes > 0 && (
                             <span className="font-semibold text-[var(--warn)]">
-                              {lateMinutes}m late
+                              {formatDurationMinutes(lateMinutes)} late
                             </span>
                           )}
                           {openCount > 0 && (
@@ -726,7 +726,7 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
                       selectedSummary.lateMinutes > 0 ? 'text-[var(--danger)]' : 'text-[var(--ink)]'
                     }`}
                   >
-                    {selectedSummary.lateMinutes}m
+                    {formatDurationMinutes(selectedSummary.lateMinutes)}
                   </p>
                 </div>
               </div>
@@ -878,7 +878,7 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
                                 <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs">
                                   {flags.undertime && (
                                     <span className="font-medium text-[var(--danger)]">
-                                      UT {log.undertime_minutes}m
+                                      UT {formatDurationMinutes(log.undertime_minutes)}
                                     </span>
                                   )}
                                   {flags.unapprovedOt && (
@@ -915,9 +915,9 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
                               title={breakRange}
                             >
                               {log.break_out
-                                ? `${log.break_minutes}m`
+                                ? formatDurationMinutes(log.break_minutes)
                                 : flags.autoBreak
-                                  ? `Auto ${log.break_minutes}m`
+                                  ? `Auto ${formatDurationMinutes(log.break_minutes)}`
                                   : '—'}
                             </td>
                             <td className="px-2.5 py-2.5 text-right font-mono text-xs font-semibold text-[var(--ink)] whitespace-nowrap">
@@ -941,7 +941,7 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
                               {log.night_diff_hours > 0 ? `${log.night_diff_hours}h` : '—'}
                             </td>
                             <td className="px-2.5 py-2.5 text-right font-mono text-xs text-[var(--danger)] whitespace-nowrap">
-                              {log.late_minutes > 0 ? `${log.late_minutes}m` : '—'}
+                              {log.late_minutes > 0 ? formatDurationMinutes(log.late_minutes) : '—'}
                             </td>
                             <td className="px-2.5 py-2.5 whitespace-nowrap">
                               <span

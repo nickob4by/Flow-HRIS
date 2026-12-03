@@ -218,6 +218,14 @@ function getEffectiveShift(
   };
 }
 
+function formatMins(totalMinutes: number): string {
+  const mins = Math.max(0, Math.round(Number(totalMinutes) || 0));
+  if (mins < 60) return `${mins}m`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m > 0 ? `${h}h ${m}m` : `${h}h`;
+}
+
 function getAllowedActions(log: AttendanceLog | undefined): PunchAction[] {
   if (!log || !log.time_in) return ['time_in'];
   if (log.time_out) return [];
@@ -432,18 +440,18 @@ app.post('/api/kiosk/punch', (req: Request, res: Response) => {
   const alerts: string[] = [];
   if (action === 'time_in' && updated.late_minutes > 0) {
     alerts.push(
-      `Late arrival recorded: ${updated.late_minutes} min past shift start (${effectiveShift.shift_start}).`
+      `Late arrival recorded: ${formatMins(updated.late_minutes)} past shift start (${effectiveShift.shift_start}).`
     );
   }
   if (action === 'time_out') {
     if (settings.auto_deduct_break && !updated.break_out && updated.break_minutes > 0) {
       alerts.push(
-        `No break was punched on a 5h+ shift — ${updated.break_minutes}m unpaid meal break was automatically deducted.`
+        `No break was punched on a 5h+ shift — ${formatMins(updated.break_minutes)} unpaid meal break was automatically deducted.`
       );
     }
     if (updated.undertime_minutes > 0) {
       alerts.push(
-        `Undertime recorded: ${updated.undertime_minutes}m short of your ${settings.standard_hours_per_day}h shift.`
+        `Undertime recorded: ${formatMins(updated.undertime_minutes)} short of your ${settings.standard_hours_per_day}h shift.`
       );
     }
     if (updated.overtime_hours > 0 && settings.require_approved_ot) {
@@ -983,7 +991,7 @@ app.get('/api/admin/dashboard', requireAdmin, (_req: AuthedRequest, res: Respons
         employee_name: log.employee_name ?? '',
         department: log.department ?? '',
         work_date: log.work_date,
-        detail: `Undertime ${log.undertime_minutes}m (${log.regular_hours}h worked)`,
+        detail: `Undertime ${formatMins(log.undertime_minutes)} (${log.regular_hours}h worked)`,
       });
     }
     if (log.late_minutes > 0) {
@@ -994,7 +1002,7 @@ app.get('/api/admin/dashboard', requireAdmin, (_req: AuthedRequest, res: Respons
         employee_name: log.employee_name ?? '',
         department: log.department ?? '',
         work_date: log.work_date,
-        detail: `Late ${log.late_minutes}m`,
+        detail: `Late ${formatMins(log.late_minutes)}`,
       });
     }
     if (

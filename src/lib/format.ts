@@ -17,6 +17,14 @@ export function formatTimePht(iso: string | null | undefined): string {
   });
 }
 
+export function formatDurationMinutes(totalMinutes: number): string {
+  const mins = Math.max(0, Math.round(Number(totalMinutes) || 0));
+  if (mins < 60) return `${mins}m`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m > 0 ? `${h}h ${m}m` : `${h}h`;
+}
+
 export function toPhtDateString(date: Date = new Date()): string {
   const shifted = new Date(date.getTime() + 8 * 3600 * 1000);
   return shifted.toISOString().slice(0, 10);
