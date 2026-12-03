@@ -1365,78 +1365,82 @@ export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
               {/* PHASE B: Verified Employee Workspace */}
               {session && (
                 <div className="kiosk-fade-up">
-                  {/* Workspace Sub-Navigation */}
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] bg-[var(--surface-subtle)] px-5 py-3">
-                    <div
-                      role="tablist"
-                      aria-label="Employee kiosk sections"
-                      className="relative flex flex-wrap gap-1"
-                    >
-                      {kioskPill && (
-                        <span
-                          aria-hidden="true"
-                          className="pointer-events-none absolute top-0 bottom-0 rounded-lg bg-[var(--surface)] shadow-xs ring-1 ring-[var(--border)] transition-[transform,width] duration-220 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none"
-                          style={{
-                            transform: `translate3d(${kioskPill.left}px, 0, 0)`,
-                            width: `${kioskPill.width}px`,
-                          }}
-                        />
-                      )}
-                      {[
-                        { id: 'punch' as const, label: 'Time In / Out', icon: LogIn },
-                        { id: 'schedule' as const, label: 'My Schedule', icon: CalendarDays },
-                        { id: 'dtr' as const, label: 'My DTR', icon: CalendarClock },
-                        { id: 'requests' as const, label: 'Leave', icon: CalendarPlus },
-                        {
-                          id: 'status' as const,
-                          label: 'My Requests',
-                          icon: ClipboardList,
-                          badge: myReqCounts.pending,
-                        },
-                        { id: 'pin' as const, label: 'Change PIN', icon: KeyRound },
-                      ].map((t) => {
-                        const Icon = t.icon;
-                        const active = sessionTab === t.id;
-                        return (
-                          <button
-                            key={t.id}
-                            ref={(node) => {
-                              kioskTabRefs.current[t.id] = node;
+                  {/* Workspace Sub-Navigation (Single-Row with Pinned Done Action) */}
+                  <div className="flex items-center justify-between gap-3 border-b border-[var(--border)] bg-[var(--surface-subtle)] px-4 py-2.5">
+                    <div className="min-w-0 flex-1 overflow-x-auto">
+                      <div
+                        role="tablist"
+                        aria-label="Employee kiosk sections"
+                        className="relative inline-flex flex-nowrap items-center gap-0.5"
+                      >
+                        {kioskPill && (
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute top-0 bottom-0 rounded-lg bg-[var(--surface)] shadow-xs ring-1 ring-[var(--border)] transition-[transform,width] duration-220 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none"
+                            style={{
+                              transform: `translate3d(${kioskPill.left}px, 0, 0)`,
+                              width: `${kioskPill.width}px`,
                             }}
-                            type="button"
-                            role="tab"
-                            aria-selected={active}
-                            onClick={() => switchSessionTab(t.id)}
-                            className={`relative z-10 inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors duration-150 ${
-                              active
-                                ? 'text-[var(--ink)]'
-                                : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
-                            }`}
-                          >
-                            <Icon
-                              className={`h-3.5 w-3.5 transition-colors duration-150 ${
-                                active ? 'text-[var(--accent)]' : 'text-[var(--ink-muted)]'
+                          />
+                        )}
+                        {[
+                          { id: 'punch' as const, label: 'Time In/Out', icon: LogIn },
+                          { id: 'schedule' as const, label: 'Schedule', icon: CalendarDays },
+                          { id: 'dtr' as const, label: 'My DTR', icon: CalendarClock },
+                          { id: 'requests' as const, label: 'Leave', icon: CalendarPlus },
+                          {
+                            id: 'status' as const,
+                            label: 'Requests',
+                            icon: ClipboardList,
+                            badge: myReqCounts.pending,
+                          },
+                          { id: 'pin' as const, label: 'PIN', icon: KeyRound },
+                        ].map((t) => {
+                          const Icon = t.icon;
+                          const active = sessionTab === t.id;
+                          return (
+                            <button
+                              key={t.id}
+                              ref={(node) => {
+                                kioskTabRefs.current[t.id] = node;
+                              }}
+                              type="button"
+                              role="tab"
+                              aria-selected={active}
+                              onClick={() => switchSessionTab(t.id)}
+                              className={`relative z-10 inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors duration-150 ${
+                                active
+                                  ? 'text-[var(--ink)]'
+                                  : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
                               }`}
-                              aria-hidden="true"
-                            />
-                            {t.label}
-                            {'badge' in t && (t.badge ?? 0) > 0 && (
-                              <span className="rounded-full bg-[var(--accent)] px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-[var(--accent-ink)]">
-                                {t.badge}
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
+                            >
+                              <Icon
+                                className={`h-3.5 w-3.5 transition-colors duration-150 ${
+                                  active ? 'text-[var(--accent)]' : 'text-[var(--ink-muted)]'
+                                }`}
+                                aria-hidden="true"
+                              />
+                              {t.label}
+                              {'badge' in t && (t.badge ?? 0) > 0 && (
+                                <span className="rounded-full bg-[var(--accent)] px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-[var(--accent-ink)]">
+                                  {t.badge}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={resetKiosk}
-                      className="hris-btn-secondary px-3 py-1.5 text-xs"
-                    >
-                      Done
-                    </button>
+                    <div className="shrink-0 border-l border-[var(--border)] pl-3">
+                      <button
+                        type="button"
+                        onClick={resetKiosk}
+                        className="hris-btn-secondary px-3 py-1.5 text-xs"
+                      >
+                        Done
+                      </button>
+                    </div>
                   </div>
 
                   {/* TAB 1: TIME IN / OUT */}
