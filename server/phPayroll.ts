@@ -456,10 +456,36 @@ export function computeEmployeePayroll(
 
   const effectivePaidDays = daysWorked + paidLeaveDays;
 
-  // DOLE 100% Unworked Regular Holiday pay for Daily-Rated employees (if active in cutoff)
+  // DOLE 100% Unworked Regular Holiday pay for Daily-Rated employees:
+  // Eligible ONLY if hired on or before the holiday AND present (or on approved paid leave)
+  // on the workday immediately preceding the holiday (skipping scheduled rest days / prior regular holidays).
   if (employee.pay_basis === 'daily' && effectivePaidDays > 0) {
-    for (const _h of unworkedRegularHolidays) {
-      holidayPay += dailyRate;
+    for (const h of unworkedRegularHolidays) {
+      if (employee.hire_date && h.holiday_date < employee.hire_date) continue;
+
+      const holMs = Date.parse(`${h.holiday_date}T00:00:00Z`);
+      if (!Number.isFinite(holMs)) continue;
+
+      let eligible = false;
+      for (let back = 1; back <= 4; back++) {
+        const prevIso = new Date(holMs - back * 86400000).toISOString().slice(0, 10);
+        if (workedDates.has(prevIso) || paidLeaveDates.has(prevIso)) {
+          eligible = true;
+          break;
+        }
+        // Keep walking back only if prevIso was a scheduled Rest Day or another Regular Holiday
+        const prevSched = scheduleByDate.get(prevIso);
+        const prevHol = holidayByDate.get(prevIso);
+        const isNonWorkDay =
+          Boolean(prevSched?.is_rest_day) || prevHol?.holiday_type === 'regular';
+        if (!isNonWorkDay) {
+          break;
+        }
+      }
+
+      if (eligible) {
+        holidayPay += dailyRate;
+      }
     }
   }
 
