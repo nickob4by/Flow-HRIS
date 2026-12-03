@@ -635,6 +635,63 @@ app.post('/api/kiosk/time-correction', (req: Request, res: Response) => {
   res.status(201).json({ message: 'DTR correction request submitted for HR approval.' });
 });
 
+app.post('/api/kiosk/schedule', (req: Request, res: Response) => {
+  const { employee_id, pin, week } = req.body as {
+    employee_id?: number;
+    pin?: string;
+    week?: 'current' | 'next';
+  };
+
+  const emp = authenticateKioskEmployee(req, res, employee_id, pin);
+  if (!emp) return;
+
+  const today = toPhtDate();
+  const [y, m, d] = today.split('-').map(Number);
+  const utcDate = new Date(Date.UTC(y, m - 1, d));
+  const dow = utcDate.getUTCDay(); // 0=Sun..6=Sat
+  const diffToMonday = dow === 0 ? -6 : 1 - dow;
+  const weekOffsetDays = week === 'next' ? 7 : 0;
+  const mondayMs = utcDate.getTime() + (diffToMonday + weekOffsetDays) * 86400000;
+  const sundayMs = mondayMs + 6 * 86400000;
+
+  const week_start = new Date(mondayMs).toISOString().slice(0, 10);
+  const week_end = new Date(sundayMs).toISOString().slice(0, 10);
+
+  const schedules = db
+    .prepare(
+      `SELECT * FROM shift_schedules
+       WHERE employee_id = ? AND work_date >= ? AND work_date <= ?
+       ORDER BY work_date ASC`
+    )
+    .all(emp.id, week_start, week_end);
+
+  const holidays = db
+    .prepare(
+      `SELECT * FROM holidays
+       WHERE holiday_date >= ? AND holiday_date <= ?
+       ORDER BY holiday_date ASC`
+    )
+    .all(week_start, week_end);
+
+  const approved_leaves = db
+    .prepare(
+      `SELECT id, leave_type, start_date, end_date, days
+       FROM leave_requests
+       WHERE employee_id = ? AND status = 'approved' AND start_date <= ? AND end_date >= ?
+       ORDER BY start_date ASC`
+    )
+    .all(emp.id, week_end, week_start);
+
+  res.json({
+    week_start,
+    week_end,
+    today,
+    schedules,
+    holidays,
+    approved_leaves,
+  });
+});
+
 app.post('/api/kiosk/dtr', (req: Request, res: Response) => {
   const { employee_id, pin, range } = req.body as {
     employee_id?: number;

@@ -11,6 +11,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   CalendarClock,
+  CalendarDays,
   CalendarPlus,
   Clock,
   Coffee,
@@ -33,11 +34,55 @@ import { ThemeToggle } from './ThemeToggle';
 import type {
   AttendanceLog,
   CorrectionField,
+  Holiday,
   LeaveType,
   OvertimeRequest,
   PunchAction,
+  ShiftSchedule,
   TimeCorrectionRequest,
 } from '../../server/types';
+
+interface KioskSchedulePayload {
+  week_start: string;
+  week_end: string;
+  today: string;
+  schedules: ShiftSchedule[];
+  holidays: Holiday[];
+  approved_leaves: Array<{
+    id: number;
+    leave_type: string;
+    start_date: string;
+    end_date: string;
+    days: number;
+  }>;
+}
+
+function formatShiftTime12(hhmm: string): string {
+  if (!hhmm || !hhmm.includes(':')) return '';
+  const [hStr, mStr] = hhmm.split(':');
+  const h = Number(hStr);
+  const m = Number(mStr);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return hhmm;
+  const suffix = h >= 12 ? 'PM' : 'AM';
+  const hr12 = h % 12 === 0 ? 12 : h % 12;
+  return m === 0 ? `${hr12}:00 ${suffix}` : `${hr12}:${String(m).padStart(2, '0')} ${suffix}`;
+}
+
+function scheduleBadgeClasses(color: string, isRestDay: number): string {
+  if (isRestDay) {
+    return 'border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--ink-muted)]';
+  }
+  switch (color) {
+    case 'ok':
+      return 'border-[var(--ok-border)] bg-[var(--ok-soft)] text-[var(--ok)]';
+    case 'accent':
+      return 'border-[var(--accent)]/25 bg-[var(--accent-soft)] text-[var(--accent)]';
+    case 'warn':
+      return 'border-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--warn)]';
+    default:
+      return 'border-[var(--info-border)] bg-[var(--info-soft)] text-[var(--info)]';
+  }
+}
 
 interface KioskEmployee {
   id: number;
@@ -150,12 +195,17 @@ export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
 
   // Verified session state
   const [session, setSession] = useState<VerifiedSession | null>(null);
-  const [sessionTab, setSessionTab] = useState<'punch' | 'dtr' | 'requests' | 'pin'>('punch');
+  const [sessionTab, setSessionTab] = useState<'punch' | 'schedule' | 'dtr' | 'requests' | 'pin'>('punch');
   const [punchMessage, setPunchMessage] = useState('');
   const [punchAlerts, setPunchAlerts] = useState<string[]>([]);
   const [punchError, setPunchError] = useState('');
   const [punching, setPunching] = useState(false);
   const [confirmTimeOut, setConfirmTimeOut] = useState(false);
+
+  // Employee "My Schedule" state
+  const [schedWeek, setSchedWeek] = useState<'current' | 'next'>('current');
+  const [schedData, setSchedData] = useState<KioskSchedulePayload | null>(null);
+  const [schedLoading, setSchedLoading] = useState(false);
 
   // Employee "My DTR" state
   const [dtrRange, setDtrRange] = useState<'cutoff' | '30d'>('cutoff');
@@ -452,6 +502,35 @@ export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
     },
     [session, dtrRange]
   );
+
+  const loadMySchedule = useCallback(
+    async (week: 'current' | 'next') => {
+      if (!session) return;
+      setSchedLoading(true);
+      try {
+        const data = await apiFetch<KioskSchedulePayload>('/api/kiosk/schedule', {
+          method: 'POST',
+          body: JSON.stringify({
+            employee_id: session.employee.id,
+            pin: session.pin,
+            week,
+          }),
+        });
+        setSchedData(data);
+      } catch {
+        // ignore transient error
+      } finally {
+        setSchedLoading(false);
+      }
+    },
+    [session]
+  );
+
+  useEffect(() => {
+    if (session && sessionTab === 'schedule') {
+      loadMySchedule(schedWeek);
+    }
+  }, [session, sessionTab, schedWeek, loadMySchedule]);
 
   useEffect(() => {
     if (session && sessionTab === 'dtr') {
@@ -1094,9 +1173,10 @@ export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
                 <div className="kiosk-fade-up">
                   {/* Workspace Sub-Navigation */}
                   <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] bg-[var(--surface-subtle)] px-5 py-3">
-                    <div role="tablist" aria-label="Employee kiosk sections" className="flex gap-1">
+                    <div role="tablist" aria-label="Employee kiosk sections" className="flex flex-wrap gap-1">
                       {[
                         { id: 'punch' as const, label: 'Time In / Out', icon: LogIn },
+                        { id: 'schedule' as const, label: 'My Schedule', icon: CalendarDays },
                         { id: 'dtr' as const, label: 'My DTR', icon: CalendarClock },
                         { id: 'requests' as const, label: 'Leave', icon: CalendarPlus },
                         { id: 'pin' as const, label: 'Change PIN', icon: KeyRound },
@@ -1328,7 +1408,145 @@ export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
                     </div>
                   )}
 
-                  {/* TAB 2: MY DTR (with easy per-row Request Edit) */}
+                  {/* TAB 2: MY WEEKLY SCHEDULE */}
+                  {sessionTab === 'schedule' && (
+                    <div className="space-y-4 p-6">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <h2 className="text-base font-bold text-[var(--ink)]">
+                            My Weekly Schedule
+                          </h2>
+                          <p className="text-xs text-[var(--ink-muted)] tabular-nums">
+                            {schedData
+                              ? `${schedData.week_start} to ${schedData.week_end}`
+                              : 'Loading week...'}
+                          </p>
+                        </div>
+
+                        <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] p-0.5 text-xs font-semibold">
+                          <button
+                            type="button"
+                            onClick={() => setSchedWeek('current')}
+                            className={`rounded-md px-3 py-1.5 transition ${
+                              schedWeek === 'current'
+                                ? 'bg-[var(--surface)] text-[var(--ink)] shadow-xs'
+                                : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                            }`}
+                          >
+                            This Week
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSchedWeek('next')}
+                            className={`rounded-md px-3 py-1.5 transition ${
+                              schedWeek === 'next'
+                                ? 'bg-[var(--surface)] text-[var(--ink)] shadow-xs'
+                                : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                            }`}
+                          >
+                            Next Week
+                          </button>
+                        </div>
+                      </div>
+
+                      {schedLoading && !schedData ? (
+                        <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]/50 px-4 py-10 text-center text-xs text-[var(--ink-muted)]">
+                          Loading your schedule...
+                        </div>
+                      ) : schedData ? (
+                        <div className="divide-y divide-[var(--border)] overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
+                          {Array.from({ length: 7 }, (_, idx) => {
+                            const [sy, sm, sd] = schedData.week_start.split('-').map(Number);
+                            const dt = new Date(Date.UTC(sy, sm - 1, sd + idx));
+                            const iso = dt.toISOString().slice(0, 10);
+                            const dayName = dt.toLocaleDateString('en-US', {
+                              weekday: 'short',
+                              timeZone: 'UTC',
+                            });
+                            const shortDate = dt.toLocaleDateString('en-US', {
+                              month: 'short',
+                              day: 'numeric',
+                              timeZone: 'UTC',
+                            });
+                            const isToday = iso === schedData.today;
+                            const sched = schedData.schedules.find((s) => s.work_date === iso);
+                            const holiday = schedData.holidays.find((h) => h.holiday_date === iso);
+                            const leave = schedData.approved_leaves.find(
+                              (l) => l.start_date <= iso && l.end_date >= iso
+                            );
+
+                            return (
+                              <div
+                                key={iso}
+                                className={`flex flex-wrap items-center justify-between gap-3 px-4 py-3 ${
+                                  isToday ? 'bg-[var(--accent-soft)]/45' : ''
+                                }`}
+                              >
+                                <div className="flex items-center gap-3 min-w-[130px]">
+                                  <div className="w-12">
+                                    <p
+                                      className={`text-xs font-bold uppercase ${
+                                        isToday ? 'text-[var(--accent)]' : 'text-[var(--ink-muted)]'
+                                      }`}
+                                    >
+                                      {dayName}
+                                    </p>
+                                    <p className="font-mono text-xs font-semibold text-[var(--ink)]">
+                                      {shortDate}
+                                    </p>
+                                  </div>
+                                  {isToday && (
+                                    <span className="rounded-full bg-[var(--accent)] px-2 py-0.5 text-[10px] font-bold uppercase text-[var(--accent-ink)]">
+                                      Today
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
+                                  {holiday && (
+                                    <span className="rounded-md border border-[var(--warn-border)] bg-[var(--warn-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--warn)]">
+                                      {holiday.name} ({holiday.holiday_type === 'regular' ? '200%' : '130%'})
+                                    </span>
+                                  )}
+                                  {leave && (
+                                    <span className="rounded-md border border-[var(--ok-border)] bg-[var(--ok-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--ok)]">
+                                      Approved {leave.leave_type}
+                                    </span>
+                                  )}
+                                  {sched ? (
+                                    <span
+                                      className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold ${scheduleBadgeClasses(
+                                        sched.color,
+                                        sched.is_rest_day
+                                      )}`}
+                                    >
+                                      <span>{sched.label}</span>
+                                      {!sched.is_rest_day && sched.shift_start && sched.shift_end && (
+                                        <span className="font-mono text-[11px] opacity-85">
+                                          {formatShiftTime12(sched.shift_start)} –{' '}
+                                          {formatShiftTime12(sched.shift_end)}
+                                        </span>
+                                      )}
+                                    </span>
+                                  ) : (
+                                    <span className="text-xs italic text-[var(--ink-muted)]">
+                                      Not assigned yet
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : null}
+
+                      <p className="text-xs text-[var(--ink-muted)]">
+                        Need a shift change or swap? Please coordinate directly with your manager so they can update the schedule.
+                      </p>
+                    </div>
+                  )}
+
+                  {/* TAB 3: MY DTR (with easy per-row Request Edit) */}
                   {sessionTab === 'dtr' && (
                     <div>
                       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] px-5 py-3.5">
