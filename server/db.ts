@@ -66,6 +66,93 @@ export function withTransaction<T>(fn: () => T): T {
   }
 }
 
+/** Idempotently add a column to an existing table if it does not already exist. */
+export function ensureColumn(table: string, column: string, definition: string): void {
+  const cols = (
+    db.prepare(`PRAGMA table_info(${table})`).all() as unknown as Array<{ name: string }>
+  ).map((c) => c.name);
+  if (!cols.includes(column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
+interface Migration {
+  version: number;
+  name: string;
+  up: () => void;
+}
+
+/**
+ * Ordered, idempotent schema & data migrations.
+ * For future updates, append a new entry with the next integer version.
+ * Each migration runs inside a transaction after an automatic safety backup.
+ */
+const MIGRATIONS: Migration[] = [
+  {
+    version: 1,
+    name: 'settings_policy_flags',
+    up: () => {
+      ensureColumn('settings', 'auto_deduct_break', 'INTEGER NOT NULL DEFAULT 1');
+      ensureColumn('settings', 'require_approved_ot', 'INTEGER NOT NULL DEFAULT 1');
+    },
+  },
+  {
+    version: 2,
+    name: 'hash_legacy_kiosk_pins',
+    up: () => {
+      const legacyPins = db
+        .prepare("SELECT id, kiosk_pin FROM employees WHERE kiosk_pin NOT LIKE '%:%'")
+        .all() as Array<{ id: number; kiosk_pin: string }>;
+      const updatePin = db.prepare('UPDATE employees SET kiosk_pin = ? WHERE id = ?');
+      for (const row of legacyPins) {
+        updatePin.run(hashPin(row.kiosk_pin), row.id);
+      }
+    },
+  },
+];
+
+function runMigrations(): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      version INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      applied_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+
+  const applied = new Set(
+    (
+      db.prepare('SELECT version FROM schema_migrations').all() as Array<{ version: number }>
+    ).map((r) => r.version)
+  );
+  const pending = MIGRATIONS.filter((m) => !applied.has(m.version));
+  if (pending.length === 0) return;
+
+  // Save an automatic safety backup before applying any new migration to an existing DB
+  if (fs.existsSync(DB_PATH) && fs.statSync(DB_PATH).size > 0) {
+    try {
+      const backupsDir = path.resolve(__dirname, '..', 'backups');
+      fs.mkdirSync(backupsDir, { recursive: true });
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+      const snapName = `hris_pre_migration_${toPhtDate()}_${Date.now()}.db`;
+      fs.copyFileSync(DB_PATH, path.join(backupsDir, snapName));
+    } catch {
+      // non-fatal if backup snapshot fails on first boot
+    }
+  }
+
+  const recordMigration = db.prepare(
+    'INSERT INTO schema_migrations (version, name) VALUES (?, ?)'
+  );
+  for (const migration of pending) {
+    withTransaction(() => {
+      migration.up();
+      recordMigration.run(migration.version, migration.name);
+    });
+    console.log(`[DB] Applied migration v${migration.version}: ${migration.name}`);
+  }
+}
+
 export function initDatabase(): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS settings (
@@ -261,29 +348,8 @@ export function initDatabase(): void {
     );
   `);
 
-  // Idempotent migrations for existing databases
-  const settingsCols = (
-    db.prepare('PRAGMA table_info(settings)').all() as unknown as Array<{ name: string }>
-  ).map((c) => c.name);
-  if (!settingsCols.includes('auto_deduct_break')) {
-    db.exec('ALTER TABLE settings ADD COLUMN auto_deduct_break INTEGER NOT NULL DEFAULT 1');
-  }
-  if (!settingsCols.includes('require_approved_ot')) {
-    db.exec('ALTER TABLE settings ADD COLUMN require_approved_ot INTEGER NOT NULL DEFAULT 1');
-  }
-
-  // Idempotent migration: hash any legacy plaintext kiosk_pin values
-  const legacyPins = db
-    .prepare("SELECT id, kiosk_pin FROM employees WHERE kiosk_pin NOT LIKE '%:%'")
-    .all() as Array<{ id: number; kiosk_pin: string }>;
-  if (legacyPins.length > 0) {
-    const updatePin = db.prepare('UPDATE employees SET kiosk_pin = ? WHERE id = ?');
-    withTransaction(() => {
-      for (const row of legacyPins) {
-        updatePin.run(hashPin(row.kiosk_pin), row.id);
-      }
-    });
-  }
+  // Run versioned, transactional schema & data migrations (auto-backups before upgrading)
+  runMigrations();
 
   seedDefaults();
 }

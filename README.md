@@ -29,12 +29,15 @@ What `setup.ps1` does automatically:
 - **LAN Kiosk Access**: Other devices on the same Wi-Fi/LAN can open `http://<SERVER-LAN-IP>:3001` (shown in **Settings → System & LAN Access**).
 
 ## Updating a Client Unit
-Your SQLite database (`data/hris.db`) and `backups/` are gitignored and preserved across updates:
+Your SQLite database (`data/hris.db`) and `backups/` are gitignored and preserved across updates. On startup, FLOW HRIS automatically backs up the database and runs any pending versioned migrations in `server/db.ts` (`schema_migrations`) transactionally:
 
 ```powershell
 cd C:\Flow-HRIS
 powershell -ExecutionPolicy Bypass -File .\scripts\update.ps1
 ```
+
+### Shipping Future Database Schema Changes
+When adding new columns or tables in a future update, append a new entry to `MIGRATIONS` in `server/db.ts` (using `ensureColumn(table, col, def)` or `CREATE TABLE IF NOT EXISTS ...`). Existing client units will upgrade automatically on restart with zero data loss.
 
 ## Useful Commands
 ```powershell
