@@ -761,6 +761,209 @@ app.post('/api/kiosk/requests/cancel', (req: Request, res: Response) => {
   res.json({ ok: true, message: 'Pending request cancelled.' });
 });
 
+app.post('/api/kiosk/requests/update', (req: Request, res: Response) => {
+  const {
+    employee_id,
+    pin,
+    kind,
+    id,
+    leave_type,
+    start_date,
+    end_date,
+    work_date,
+    hours,
+    field,
+    requested_time,
+    reason,
+  } = req.body as {
+    employee_id?: number;
+    pin?: string;
+    kind?: 'leave' | 'overtime' | 'correction';
+    id?: number;
+    leave_type?: string;
+    start_date?: string;
+    end_date?: string;
+    work_date?: string;
+    hours?: number;
+    field?: string;
+    requested_time?: string;
+    reason?: string;
+  };
+
+  const emp = authenticateKioskEmployee(req, res, employee_id, pin);
+  if (!emp) return;
+
+  const targetId = Number(id);
+  const cleanReason = String(reason ?? '').trim();
+  if (!Number.isFinite(targetId) || targetId <= 0 || !cleanReason) {
+    res.status(400).json({ error: 'Valid request ID and reason are required.' });
+    return;
+  }
+
+  if (kind === 'leave') {
+    const existing = db
+      .prepare('SELECT id, status FROM leave_requests WHERE id = ? AND employee_id = ?')
+      .get(targetId, emp.id) as { id: number; status: string } | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Leave request not found.' });
+      return;
+    }
+    if (existing.status !== 'pending') {
+      res.status(409).json({ error: `Cannot edit — this leave has already been ${existing.status} by HR.` });
+      return;
+    }
+
+    const allowedLeaveTypes = ['VL', 'SL', 'SIL', 'Emergency', 'Unpaid'];
+    const startMs = start_date ? Date.parse(`${start_date}T00:00:00Z`) : Number.NaN;
+    const endMs = end_date ? Date.parse(`${end_date}T00:00:00Z`) : Number.NaN;
+    const computedDays =
+      Number.isFinite(startMs) && Number.isFinite(endMs)
+        ? Math.round((endMs - startMs) / 86400000) + 1
+        : 0;
+
+    if (
+      !leave_type ||
+      !allowedLeaveTypes.includes(leave_type) ||
+      !start_date ||
+      !end_date ||
+      end_date < start_date ||
+      computedDays <= 0 ||
+      computedDays > 30
+    ) {
+      res.status(400).json({ error: 'Please enter a valid leave type and date range (1–30 days).' });
+      return;
+    }
+
+    if (leave_type === 'VL' || leave_type === 'SL' || leave_type === 'SIL') {
+      const baseCredits =
+        leave_type === 'VL'
+          ? emp.vl_credits
+          : leave_type === 'SL'
+            ? emp.sl_credits
+            : emp.sil_credits;
+      const otherPending = db
+        .prepare(
+          `SELECT COALESCE(SUM(days), 0) as total
+           FROM leave_requests
+           WHERE employee_id = ? AND leave_type = ? AND status = 'pending' AND id != ?`
+        )
+        .get(emp.id, leave_type, targetId) as { total: number };
+      const remaining = Math.max(0, round2(baseCredits - (otherPending?.total ?? 0)));
+      if (computedDays > remaining) {
+        res.status(400).json({
+          error: `Insufficient ${leave_type} credits: you have ${remaining} day${remaining === 1 ? '' : 's'} available.`,
+        });
+        return;
+      }
+    }
+
+    db.prepare(
+      `UPDATE leave_requests
+       SET leave_type = ?, start_date = ?, end_date = ?, days = ?, reason = ?
+       WHERE id = ? AND employee_id = ? AND status = 'pending'`
+    ).run(leave_type, start_date, end_date, computedDays, cleanReason, targetId, emp.id);
+
+    res.json({ ok: true, message: 'Pending leave request updated.' });
+    return;
+  }
+
+  if (kind === 'overtime') {
+    const existing = db
+      .prepare('SELECT id, status FROM overtime_requests WHERE id = ? AND employee_id = ?')
+      .get(targetId, emp.id) as { id: number; status: string } | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'Overtime request not found.' });
+      return;
+    }
+    if (existing.status !== 'pending') {
+      res.status(409).json({ error: `Cannot edit — this overtime request has already been ${existing.status} by HR.` });
+      return;
+    }
+
+    const parsedHours = Number(hours);
+    if (!work_date || !Number.isInteger(parsedHours) || parsedHours < 1) {
+      res.status(400).json({ error: 'Enter a valid date and whole completed overtime hours (1, 2, 3...).' });
+      return;
+    }
+
+    const dup = db
+      .prepare(
+        `SELECT id, status FROM overtime_requests
+         WHERE employee_id = ? AND work_date = ? AND status IN ('pending', 'approved') AND id != ?
+         LIMIT 1`
+      )
+      .get(emp.id, work_date, targetId) as { id: number; status: string } | undefined;
+    if (dup) {
+      res.status(409).json({ error: `Another overtime request for ${work_date} is already ${dup.status}.` });
+      return;
+    }
+
+    const dayLog = db
+      .prepare('SELECT overtime_hours FROM attendance_logs WHERE employee_id = ? AND work_date = ?')
+      .get(emp.id, work_date) as { overtime_hours: number } | undefined;
+    const maxWholeOt = dayLog ? Math.floor(dayLog.overtime_hours) : null;
+    if (maxWholeOt !== null && parsedHours > maxWholeOt) {
+      res.status(400).json({
+        error: `Requested OT (${parsedHours}h) cannot exceed completed overtime (${maxWholeOt}h).`,
+      });
+      return;
+    }
+
+    db.prepare(
+      `UPDATE overtime_requests
+       SET work_date = ?, hours = ?, reason = ?
+       WHERE id = ? AND employee_id = ? AND status = 'pending'`
+    ).run(work_date, parsedHours, cleanReason, targetId, emp.id);
+
+    res.json({ ok: true, message: 'Pending overtime request updated.' });
+    return;
+  }
+
+  if (kind === 'correction') {
+    const existing = db
+      .prepare('SELECT id, status FROM time_correction_requests WHERE id = ? AND employee_id = ?')
+      .get(targetId, emp.id) as { id: number; status: string } | undefined;
+    if (!existing) {
+      res.status(404).json({ error: 'DTR correction request not found.' });
+      return;
+    }
+    if (existing.status !== 'pending') {
+      res.status(409).json({
+        error: `Cannot edit — this DTR correction has already been ${existing.status} by HR.`,
+      });
+      return;
+    }
+
+    const validFields = ['time_in', 'break_out', 'break_in', 'time_out', 'clear_time_out'];
+    if (!work_date || !field || !validFields.includes(field)) {
+      res.status(400).json({ error: 'Please choose a valid date and correction type.' });
+      return;
+    }
+    if (field !== 'clear_time_out' && !requested_time) {
+      res.status(400).json({ error: 'Please specify the correct time (HH:MM).' });
+      return;
+    }
+
+    db.prepare(
+      `UPDATE time_correction_requests
+       SET work_date = ?, field = ?, requested_time = ?, reason = ?
+       WHERE id = ? AND employee_id = ? AND status = 'pending'`
+    ).run(
+      work_date,
+      field,
+      field === 'clear_time_out' ? '' : requested_time ?? '',
+      cleanReason,
+      targetId,
+      emp.id
+    );
+
+    res.json({ ok: true, message: 'Pending DTR correction updated.' });
+    return;
+  }
+
+  res.status(400).json({ error: 'Invalid request type.' });
+});
+
 app.post('/api/kiosk/dtr', (req: Request, res: Response) => {
   const { employee_id, pin, range } = req.body as {
     employee_id?: number;

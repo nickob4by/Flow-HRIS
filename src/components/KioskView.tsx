@@ -241,6 +241,20 @@ export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
   const [cancellingKey, setCancellingKey] = useState<string | null>(null);
   const [myReqNotice, setMyReqNotice] = useState('');
   const [myReqError, setMyReqError] = useState('');
+  const [editReqModal, setEditReqModal] = useState<{
+    kind: 'leave' | 'overtime' | 'correction';
+    id: number;
+    leave_type: LeaveType;
+    start_date: string;
+    end_date: string;
+    work_date: string;
+    hours: string;
+    field: CorrectionField;
+    requested_time: string;
+    reason: string;
+  } | null>(null);
+  const [editReqSaving, setEditReqSaving] = useState(false);
+  const [editReqError, setEditReqError] = useState('');
   const [punchMessage, setPunchMessage] = useState('');
   const [punchAlerts, setPunchAlerts] = useState<string[]>([]);
   const [punchError, setPunchError] = useState('');
@@ -582,6 +596,91 @@ export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
       loadMyRequests();
     }
   }, [session, sessionTab, loadMyRequests]);
+
+  const openEditMyRequest = (kind: 'leave' | 'overtime' | 'correction', id: number) => {
+    if (!myRequests) return;
+    setEditReqError('');
+    if (kind === 'leave') {
+      const l = myRequests.leaves.find((x) => x.id === id);
+      if (!l) return;
+      setEditReqModal({
+        kind: 'leave',
+        id: l.id,
+        leave_type: l.leave_type,
+        start_date: l.start_date,
+        end_date: l.end_date,
+        work_date: l.start_date,
+        hours: '1',
+        field: 'time_out',
+        requested_time: '18:00',
+        reason: l.reason,
+      });
+    } else if (kind === 'overtime') {
+      const o = myRequests.overtimes.find((x) => x.id === id);
+      if (!o) return;
+      setEditReqModal({
+        kind: 'overtime',
+        id: o.id,
+        leave_type: 'VL',
+        start_date: o.work_date,
+        end_date: o.work_date,
+        work_date: o.work_date,
+        hours: String(o.hours),
+        field: 'time_out',
+        requested_time: '18:00',
+        reason: o.reason,
+      });
+    } else {
+      const c = myRequests.corrections.find((x) => x.id === id);
+      if (!c) return;
+      setEditReqModal({
+        kind: 'correction',
+        id: c.id,
+        leave_type: 'VL',
+        start_date: c.work_date,
+        end_date: c.work_date,
+        work_date: c.work_date,
+        hours: '1',
+        field: c.field,
+        requested_time: c.requested_time || '18:00',
+        reason: c.reason,
+      });
+    }
+  };
+
+  const handleSaveEditMyRequest = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!session || !editReqModal) return;
+    setEditReqSaving(true);
+    setEditReqError('');
+    try {
+      const res = await apiFetch<{ message: string }>('/api/kiosk/requests/update', {
+        method: 'POST',
+        body: JSON.stringify({
+          employee_id: session.employee.id,
+          pin: session.pin,
+          kind: editReqModal.kind,
+          id: editReqModal.id,
+          leave_type: editReqModal.leave_type,
+          start_date: editReqModal.start_date,
+          end_date: editReqModal.end_date,
+          work_date: editReqModal.work_date,
+          hours: Number(editReqModal.hours),
+          field: editReqModal.field,
+          requested_time:
+            editReqModal.field === 'clear_time_out' ? '' : editReqModal.requested_time,
+          reason: editReqModal.reason.trim(),
+        }),
+      });
+      setEditReqModal(null);
+      setMyReqNotice(res.message);
+      await loadMyRequests();
+    } catch (err) {
+      setEditReqError((err as Error).message);
+    } finally {
+      setEditReqSaving(false);
+    }
+  };
 
   const handleCancelMyRequest = async (
     kind: 'leave' | 'overtime' | 'correction',
@@ -2350,14 +2449,24 @@ export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
                                     {item.status}
                                   </span>
                                   {item.status === 'pending' && (
-                                    <button
-                                      type="button"
-                                      disabled={isCancelling}
-                                      onClick={() => handleCancelMyRequest(item.kind, item.id)}
-                                      className="rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2.5 py-1 text-xs font-semibold text-[var(--danger)] transition hover:brightness-95 disabled:opacity-50"
-                                    >
-                                      {isCancelling ? 'Cancelling...' : 'Cancel'}
-                                    </button>
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => openEditMyRequest(item.kind, item.id)}
+                                        className="hris-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs"
+                                      >
+                                        <Edit3 className="h-3 w-3" aria-hidden="true" />
+                                        Edit
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={isCancelling}
+                                        onClick={() => handleCancelMyRequest(item.kind, item.id)}
+                                        className="rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2.5 py-1 text-xs font-semibold text-[var(--danger)] transition hover:brightness-95 disabled:opacity-50"
+                                      >
+                                        {isCancelling ? 'Cancelling...' : 'Cancel'}
+                                      </button>
+                                    </>
                                   )}
                                 </div>
                               </div>
@@ -2530,6 +2639,251 @@ export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
           )}
         </div>
       </main>
+
+      {/* Edit Pending Request Modal */}
+      {editReqModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-kiosk-req-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[3px]"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !editReqSaving) setEditReqModal(null);
+          }}
+        >
+          <div className="hris-panel kiosk-fade-up w-full max-w-md overflow-hidden shadow-[0_24px_60px_-16px_rgba(17,17,19,0.28)]">
+            <div className="flex items-start justify-between border-b border-[var(--border)] px-6 pt-5 pb-4">
+              <div>
+                <h3
+                  id="edit-kiosk-req-title"
+                  className="text-base font-semibold tracking-[-0.02em] text-[var(--ink)]"
+                >
+                  Edit Pending{' '}
+                  {editReqModal.kind === 'leave'
+                    ? 'Leave Request'
+                    : editReqModal.kind === 'overtime'
+                      ? 'Overtime Claim'
+                      : 'DTR Correction'}
+                </h3>
+                <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                  Update the date, details, or reason before HR reviews it.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditReqModal(null)}
+                disabled={editReqSaving}
+                aria-label="Close edit request modal"
+                className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEditMyRequest}>
+              <div className="space-y-3.5 p-6">
+                {editReqError && (
+                  <NotificationBanner
+                    variant="error"
+                    message={editReqError}
+                    onDismiss={() => setEditReqError('')}
+                  />
+                )}
+
+                {editReqModal.kind === 'leave' && (
+                  <>
+                    <div>
+                      <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                        Leave Type
+                      </label>
+                      <select
+                        value={editReqModal.leave_type}
+                        onChange={(e) =>
+                          setEditReqModal({
+                            ...editReqModal,
+                            leave_type: e.target.value as LeaveType,
+                          })
+                        }
+                        className="hris-input mt-1 w-full px-3 py-2 text-sm"
+                      >
+                        <option value="VL">Vacation Leave (VL)</option>
+                        <option value="SL">Sick Leave (SL)</option>
+                        <option value="SIL">Service Incentive Leave (SIL)</option>
+                        <option value="Emergency">Emergency Leave</option>
+                        <option value="Unpaid">Unpaid Leave</option>
+                      </select>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                          Start Date
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          value={editReqModal.start_date}
+                          onChange={(e) => {
+                            const nextStart = e.target.value;
+                            setEditReqModal({
+                              ...editReqModal,
+                              start_date: nextStart,
+                              end_date:
+                                editReqModal.end_date < nextStart
+                                  ? nextStart
+                                  : editReqModal.end_date,
+                            });
+                          }}
+                          className="hris-input mt-1 w-full px-3 py-2 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                          End Date
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          min={editReqModal.start_date}
+                          value={editReqModal.end_date}
+                          onChange={(e) =>
+                            setEditReqModal({ ...editReqModal, end_date: e.target.value })
+                          }
+                          className="hris-input mt-1 w-full px-3 py-2 text-sm"
+                        />
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {editReqModal.kind === 'overtime' && (
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                        Work Date
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        value={editReqModal.work_date}
+                        onChange={(e) =>
+                          setEditReqModal({ ...editReqModal, work_date: e.target.value })
+                        }
+                        className="hris-input mt-1 w-full px-3 py-2 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                        Whole Hours
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        step={1}
+                        required
+                        value={editReqModal.hours}
+                        onChange={(e) =>
+                          setEditReqModal({ ...editReqModal, hours: e.target.value })
+                        }
+                        className="hris-input mt-1 w-full px-3 py-2 font-mono text-sm"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {editReqModal.kind === 'correction' && (
+                  <>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                          Work Date
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          value={editReqModal.work_date}
+                          onChange={(e) =>
+                            setEditReqModal({ ...editReqModal, work_date: e.target.value })
+                          }
+                          className="hris-input mt-1 w-full px-3 py-2 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                          Correction Type
+                        </label>
+                        <select
+                          value={editReqModal.field}
+                          onChange={(e) =>
+                            setEditReqModal({
+                              ...editReqModal,
+                              field: e.target.value as CorrectionField,
+                            })
+                          }
+                          className="hris-input mt-1 w-full px-3 py-2 text-sm"
+                        >
+                          <option value="time_in">Time In</option>
+                          <option value="break_out">Break Out</option>
+                          <option value="break_in">Break In</option>
+                          <option value="time_out">Time Out</option>
+                          <option value="clear_time_out">Clear Time Out</option>
+                        </select>
+                      </div>
+                    </div>
+                    {editReqModal.field !== 'clear_time_out' && (
+                      <div>
+                        <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                          Requested Time
+                        </label>
+                        <input
+                          type="time"
+                          required
+                          value={editReqModal.requested_time}
+                          onChange={(e) =>
+                            setEditReqModal({ ...editReqModal, requested_time: e.target.value })
+                          }
+                          className="hris-input mt-1 w-full px-3 py-2 text-sm"
+                        />
+                      </div>
+                    )}
+                  </>
+                )}
+
+                <div>
+                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                    Reason
+                  </label>
+                  <textarea
+                    required
+                    rows={3}
+                    value={editReqModal.reason}
+                    onChange={(e) => setEditReqModal({ ...editReqModal, reason: e.target.value })}
+                    placeholder="Enter reason..."
+                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 border-t border-[var(--border)] bg-[var(--surface-subtle)]/65 px-6 py-3.5">
+                <button
+                  type="button"
+                  onClick={() => setEditReqModal(null)}
+                  disabled={editReqSaving}
+                  className="hris-btn-secondary px-4 py-2 text-xs"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={editReqSaving || !editReqModal.reason.trim()}
+                  className="hris-btn-primary px-4 py-2 text-xs"
+                >
+                  {editReqSaving ? 'Saving...' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Pre-filled DTR Time Correction Request Modal */}
       {corrModalOpen && session && (
