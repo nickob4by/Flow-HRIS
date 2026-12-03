@@ -543,11 +543,20 @@ export function SettingsTab() {
                       min={1}
                       max={27}
                       aria-label="1st cutoff start day"
-                      value={settings.semi_cutoff_1_start ?? 1}
+                      value={settings.semi_cutoff_1_start || ''}
                       onChange={(e) =>
                         setSettings({
                           ...settings,
-                          semi_cutoff_1_start: Math.min(27, Math.max(1, Number(e.target.value) || 1)),
+                          semi_cutoff_1_start: e.target.value === '' ? 0 : Number(e.target.value),
+                        })
+                      }
+                      onBlur={() =>
+                        setSettings({
+                          ...settings,
+                          semi_cutoff_1_start: Math.min(
+                            27,
+                            Math.max(1, Math.round(settings.semi_cutoff_1_start || 1))
+                          ),
                         })
                       }
                       className="hris-input w-14 px-2 py-1 text-center font-mono text-xs"
@@ -558,13 +567,23 @@ export function SettingsTab() {
                       min={2}
                       max={28}
                       aria-label="1st cutoff end day"
-                      value={settings.semi_cutoff_1_end ?? 15}
+                      value={settings.semi_cutoff_1_end || ''}
                       onChange={(e) =>
                         setSettings({
                           ...settings,
-                          semi_cutoff_1_end: Math.min(28, Math.max(2, Number(e.target.value) || 15)),
+                          semi_cutoff_1_end: e.target.value === '' ? 0 : Number(e.target.value),
                         })
                       }
+                      onBlur={() => {
+                        const start = Math.min(27, Math.max(1, settings.semi_cutoff_1_start || 1));
+                        setSettings({
+                          ...settings,
+                          semi_cutoff_1_end: Math.min(
+                            28,
+                            Math.max(start + 1, Math.round(settings.semi_cutoff_1_end || 15))
+                          ),
+                        });
+                      }}
                       className="hris-input w-14 px-2 py-1 text-center font-mono text-xs"
                     />
                   </div>
