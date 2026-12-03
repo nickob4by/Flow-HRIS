@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertTriangle, Trash2, X } from 'lucide-react';
 
 export interface ConfirmDialogProps {
@@ -38,7 +39,7 @@ export function ConfirmDialog({
   const isDanger = variant === 'danger';
   const Icon = isDanger ? Trash2 : AlertTriangle;
 
-  return (
+  return createPortal(
     <div
       role="alertdialog"
       aria-modal="true"
@@ -111,6 +112,7 @@ export function ConfirmDialog({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
