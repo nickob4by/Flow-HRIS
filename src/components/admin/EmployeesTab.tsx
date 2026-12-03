@@ -1,5 +1,17 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Edit2, Plus, Search, Trash2, X } from 'lucide-react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Banknote,
+  Check,
+  Edit2,
+  Plus,
+  Search,
+  ShieldCheck,
+  Trash2,
+  User,
+  X,
+} from 'lucide-react';
 import { apiFetch } from '../../lib/api';
 import { formatPeso, toPhtDateString } from '../../lib/format';
 import { ConfirmDialog } from '../ConfirmDialog';
@@ -39,10 +51,27 @@ export function EmployeesTab() {
   const [deptFilter, setDeptFilter] = useState('');
   const [basisFilter, setBasisFilter] = useState<'' | PayBasis>('');
   const [modalOpen, setModalOpen] = useState(false);
+  const [modalStep, setModalStep] = useState<0 | 1 | 2>(0);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [deleteEmpTarget, setDeleteEmpTarget] = useState<Employee | null>(null);
+
+  const FORM_STEPS = [
+    { id: 0 as const, label: 'Profile & Role', icon: User },
+    { id: 1 as const, label: 'Pay & Kiosk', icon: Banknote },
+    { id: 2 as const, label: 'IDs & Leave', icon: ShieldCheck },
+  ];
+
+  useEffect(() => {
+    if (!modalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !saving) setModalOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [modalOpen, saving]);
 
   const departments = useMemo(() => {
     const names = new Set<string>([
@@ -91,6 +120,7 @@ export function EmployeesTab() {
     setEditingId(null);
     const nextCode = `EMP-${String(employees.length + 1).padStart(3, '0')}`;
     setForm({ ...EMPTY_FORM, employee_code: nextCode });
+    setModalStep(0);
     setError('');
     setModalOpen(true);
   };
@@ -122,13 +152,72 @@ export function EmployeesTab() {
       kiosk_pin: '',
       is_active: emp.is_active,
     });
+    setModalStep(0);
     setError('');
     setModalOpen(true);
   };
 
+  const validateStep = (step: 0 | 1 | 2): string | null => {
+    if (step === 0) {
+      if (!form.employee_code.trim()) return 'Employee Code is required.';
+      if (!form.full_name.trim()) return 'Full Name is required.';
+      if (!form.department.trim()) return 'Department is required.';
+      if (!form.position.trim()) return 'Position is required.';
+    }
+    if (step === 1) {
+      const rate = Number(form.base_rate);
+      if (!Number.isFinite(rate) || rate <= 0) return 'Enter a valid Base Rate greater than 0.';
+      const pin = form.kiosk_pin.trim();
+      if (!editingId && !/^\d{4}$/.test(pin)) return '4-Digit Kiosk PIN is required for new employees.';
+      if (editingId && pin.length > 0 && !/^\d{4}$/.test(pin)) return 'Kiosk PIN must be exactly 4 numeric digits.';
+    }
+    return null;
+  };
+
+  const handleNextStep = () => {
+    const err = validateStep(modalStep);
+    if (err) {
+      setError(err);
+      return;
+    }
+    setError('');
+    setModalStep((prev) => (prev < 2 ? ((prev + 1) as 0 | 1 | 2) : prev));
+  };
+
+  const handleJumpStep = (target: 0 | 1 | 2) => {
+    if (target > modalStep && !editingId) {
+      for (let s = modalStep; s < target; s++) {
+        const err = validateStep(s as 0 | 1 | 2);
+        if (err) {
+          setError(err);
+          return;
+        }
+      }
+    }
+    setError('');
+    setModalStep(target);
+  };
+
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
+    if (!editingId && modalStep < 2) {
+      handleNextStep();
+      return;
+    }
+    const err0 = validateStep(0);
+    if (err0) {
+      setModalStep(0);
+      setError(err0);
+      return;
+    }
+    const err1 = validateStep(1);
+    if (err1) {
+      setModalStep(1);
+      setError(err1);
+      return;
+    }
     setError('');
+    setSaving(true);
     try {
       const payload = {
         ...form,
@@ -155,6 +244,8 @@ export function EmployeesTab() {
       load();
     } catch (err) {
       setError((err as Error).message);
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -325,261 +416,500 @@ export function EmployeesTab() {
         </table>
       </div>
 
-      {/* Add / Edit Employee 201 Modal */}
+      {/* Add / Edit Employee 201 Modal (Categorized Stepper) */}
       {modalOpen && (
         <div
           role="dialog"
           aria-modal="true"
           aria-labelledby="employee-modal-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[3px]"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !saving) setModalOpen(false);
+          }}
         >
-          <div className="hris-panel max-h-[90vh] w-full max-w-2xl overflow-y-auto p-6 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-[var(--border)] pb-3">
-              <h3 id="employee-modal-title" className="text-base font-bold text-[var(--ink)]">
-                {editingId ? 'Edit Employee' : 'New Employee'}
-              </h3>
+          <div className="hris-panel kiosk-fade-up flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden shadow-[0_24px_60px_-16px_rgba(17,17,19,0.28)]">
+            {/* Top Progress Bar */}
+            <div className="h-1 w-full bg-[var(--surface-subtle)]" aria-hidden="true">
+              <div
+                className="h-full bg-[var(--accent)] transition-[width] duration-300 ease-out"
+                style={{ width: `${((modalStep + 1) / FORM_STEPS.length) * 100}%` }}
+              />
+            </div>
+
+            {/* Header */}
+            <div className="flex items-start justify-between gap-4 px-6 pt-5 pb-4">
+              <div>
+                <h3
+                  id="employee-modal-title"
+                  className="text-[17px] font-semibold tracking-[-0.02em] text-[var(--ink)]"
+                >
+                  {editingId ? 'Edit Employee' : 'New Employee'}
+                </h3>
+                <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                  Step {modalStep + 1} of {FORM_STEPS.length} · {FORM_STEPS[modalStep].label}
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}
+                disabled={saving}
                 aria-label="Close modal"
-                className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)]"
+                className="rounded-lg p-1.5 text-[var(--ink-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
 
-            <form onSubmit={handleSave} className="mt-4 space-y-4">
-              {error && (
-                <div className="rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-2 text-xs font-medium text-[var(--danger)]">
-                  {error}
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">Employee Code</label>
-                  <input
-                    required
-                    value={form.employee_code}
-                    onChange={(e) => setForm({ ...form, employee_code: e.target.value })}
-                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">Full Name</label>
-                  <input
-                    required
-                    value={form.full_name}
-                    onChange={(e) => setForm({ ...form, full_name: e.target.value })}
-                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">Department</label>
-                  <select
-                    required
-                    value={form.department}
-                    onChange={(e) => setForm({ ...form, department: e.target.value })}
-                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
+            {/* Category Stepper Tabs */}
+            <div className="grid grid-cols-3 gap-2 border-y border-[var(--border)] bg-[var(--surface-subtle)]/55 px-6 py-2.5">
+              {FORM_STEPS.map((step) => {
+                const Icon = step.icon;
+                const isActive = modalStep === step.id;
+                const isDone = modalStep > step.id;
+                return (
+                  <button
+                    key={step.id}
+                    type="button"
+                    onClick={() => handleJumpStep(step.id)}
+                    className={`flex items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold transition ${
+                      isActive
+                        ? 'bg-[var(--surface)] text-[var(--ink)] shadow-xs ring-1 ring-[var(--border)]'
+                        : isDone
+                          ? 'text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]'
+                          : 'text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]'
+                    }`}
                   >
-                    {departments.map((d) => (
-                      <option key={d} value={d}>
-                        {d}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">Position</label>
-                  <input
-                    required
-                    value={form.position}
-                    onChange={(e) => setForm({ ...form, position: e.target.value })}
-                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">Status</label>
-                  <select
-                    value={form.employment_status}
-                    onChange={(e) =>
-                      setForm({ ...form, employment_status: e.target.value as EmploymentStatus })
-                    }
-                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
-                  >
-                    <option value="Regular">Regular</option>
-                    <option value="Probationary">Probationary</option>
-                    <option value="Contractual">Contractual</option>
-                    <option value="Part-Time">Part-Time</option>
-                  </select>
-                </div>
+                    <span
+                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${
+                        isActive
+                          ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
+                          : isDone
+                            ? 'bg-[var(--ok-soft)] text-[var(--ok)]'
+                            : 'bg-[var(--surface)] text-[var(--ink-muted)] ring-1 ring-[var(--border)]'
+                      }`}
+                    >
+                      {isDone ? (
+                        <Check className="h-3 w-3" aria-hidden="true" />
+                      ) : (
+                        <Icon className="h-3 w-3" aria-hidden="true" />
+                      )}
+                    </span>
+                    <span className="truncate">{step.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Form Body */}
+            <form onSubmit={handleSave} className="flex flex-1 flex-col overflow-hidden">
+              <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
+                {error && (
+                  <div className="rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3.5 py-2.5 text-xs font-medium text-[var(--danger)]">
+                    {error}
+                  </div>
+                )}
+
+                {/* STEP 1: Profile & Role */}
+                {modalStep === 0 && (
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                          Employee Code <span className="text-[var(--danger)]">*</span>
+                        </label>
+                        <input
+                          required
+                          value={form.employee_code}
+                          onChange={(e) => setForm({ ...form, employee_code: e.target.value })}
+                          className="hris-input mt-1.5 w-full px-3 py-2 font-mono text-sm"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                          Full Name <span className="text-[var(--danger)]">*</span>
+                        </label>
+                        <input
+                          required
+                          autoFocus
+                          placeholder="e.g. Juan Miguel Dela Cruz"
+                          value={form.full_name}
+                          onChange={(e) => setForm({ ...form, full_name: e.target.value })}
+                          className="hris-input mt-1.5 w-full px-3 py-2 text-sm"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                          Department
+                        </label>
+                        <select
+                          required
+                          value={form.department}
+                          onChange={(e) => setForm({ ...form, department: e.target.value })}
+                          className="hris-input mt-1.5 w-full px-3 py-2 text-sm"
+                        >
+                          {departments.map((d) => (
+                            <option key={d} value={d}>
+                              {d}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                          Position <span className="text-[var(--danger)]">*</span>
+                        </label>
+                        <input
+                          required
+                          placeholder="e.g. Bartender"
+                          value={form.position}
+                          onChange={(e) => setForm({ ...form, position: e.target.value })}
+                          className="hris-input mt-1.5 w-full px-3 py-2 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                          Status
+                        </label>
+                        <select
+                          value={form.employment_status}
+                          onChange={(e) =>
+                            setForm({
+                              ...form,
+                              employment_status: e.target.value as EmploymentStatus,
+                            })
+                          }
+                          className="hris-input mt-1.5 w-full px-3 py-2 text-sm"
+                        >
+                          <option value="Regular">Regular</option>
+                          <option value="Probationary">Probationary</option>
+                          <option value="Contractual">Contractual</option>
+                          <option value="Part-Time">Part-Time</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                      <div>
+                        <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                          Hire Date
+                        </label>
+                        <input
+                          type="date"
+                          value={form.hire_date}
+                          onChange={(e) => setForm({ ...form, hire_date: e.target.value })}
+                          className="hris-input mt-1.5 w-full px-3 py-2 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                          Phone Number
+                        </label>
+                        <input
+                          placeholder="0917-000-0000"
+                          value={form.phone}
+                          onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                          className="hris-input mt-1.5 w-full px-3 py-2 text-sm"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* STEP 2: Pay, Rest Days & Kiosk */}
+                {modalStep === 1 && (
+                  <div className="space-y-4">
+                    <div>
+                      <span className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                        Pay Basis
+                      </span>
+                      <div className="mt-1.5 grid grid-cols-2 gap-2.5">
+                        {(
+                          [
+                            {
+                              value: 'daily' as PayBasis,
+                              title: 'Daily Rate',
+                              sub: 'Paid per regular hours worked',
+                            },
+                            {
+                              value: 'monthly' as PayBasis,
+                              title: 'Monthly Fixed',
+                              sub: 'Fixed salary less absences/late',
+                            },
+                          ] as const
+                        ).map((opt) => {
+                          const selected = form.pay_basis === opt.value;
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() => setForm({ ...form, pay_basis: opt.value })}
+                              className={`rounded-xl border px-3.5 py-2.5 text-left transition ${
+                                selected
+                                  ? 'border-[var(--accent)] bg-[var(--accent-soft)]/70 text-[var(--ink)]'
+                                  : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]'
+                              }`}
+                            >
+                              <p className="text-sm font-semibold text-[var(--ink)]">{opt.title}</p>
+                              <p className="mt-0.5 text-xs text-[var(--ink-muted)]">{opt.sub}</p>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                      <div>
+                        <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                          {form.pay_basis === 'daily' ? 'Daily Rate (₱)' : 'Monthly Salary (₱)'}{' '}
+                          <span className="text-[var(--danger)]">*</span>
+                        </label>
+                        <input
+                          type="number"
+                          required
+                          value={form.base_rate}
+                          onChange={(e) => setForm({ ...form, base_rate: e.target.value })}
+                          className="hris-input mt-1.5 w-full px-3 py-2 font-mono text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                          Allowance / Cutoff (₱)
+                        </label>
+                        <input
+                          type="number"
+                          value={form.allowance_per_cutoff}
+                          onChange={(e) =>
+                            setForm({ ...form, allowance_per_cutoff: e.target.value })
+                          }
+                          className="hris-input mt-1.5 w-full px-3 py-2 font-mono text-sm"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <span className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                        Weekly Rest Days
+                      </span>
+                      <div className="mt-1.5 grid grid-cols-2 gap-2.5">
+                        {(
+                          [
+                            {
+                              value: 1,
+                              title: '1 Rest Day / week',
+                              sub: '6-day workweek · 26 days/mo',
+                            },
+                            {
+                              value: 2,
+                              title: '2 Rest Days / week',
+                              sub: '5-day workweek · 22 days/mo',
+                            },
+                          ] as const
+                        ).map((opt) => {
+                          const selected = form.rest_days_per_week === opt.value;
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() => setForm({ ...form, rest_days_per_week: opt.value })}
+                              className={`rounded-xl border px-3.5 py-2.5 text-left transition ${
+                                selected
+                                  ? 'border-[var(--accent)] bg-[var(--accent-soft)]/70 text-[var(--ink)]'
+                                  : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]'
+                              }`}
+                            >
+                              <p className="text-sm font-semibold text-[var(--ink)]">{opt.title}</p>
+                              <p className="mt-0.5 text-xs text-[var(--ink-muted)]">{opt.sub}</p>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="max-w-xs">
+                      <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                        {editingId ? 'Reset Kiosk PIN (optional)' : '4-Digit Kiosk PIN'}{' '}
+                        {!editingId && <span className="text-[var(--danger)]">*</span>}
+                      </label>
+                      <input
+                        required={!editingId}
+                        maxLength={4}
+                        placeholder={editingId ? 'Leave blank to keep current' : 'e.g. 1234'}
+                        value={form.kiosk_pin}
+                        onChange={(e) =>
+                          setForm({
+                            ...form,
+                            kiosk_pin: e.target.value.replace(/\D/g, '').slice(0, 4),
+                          })
+                        }
+                        className="hris-input mt-1.5 w-full px-3 py-2 font-mono text-sm tracking-widest"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* STEP 3: Statutory IDs & Leave Credits */}
+                {modalStep === 2 && (
+                  <div className="space-y-5">
+                    <div>
+                      <p className="text-xs font-semibold text-[var(--ink-secondary)]">
+                        PH Government Statutory IDs{' '}
+                        <span className="font-normal text-[var(--ink-muted)]">(optional)</span>
+                      </p>
+                      <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div>
+                          <label className="block text-xs font-medium text-[var(--ink-muted)]">
+                            SSS No.
+                          </label>
+                          <input
+                            placeholder="34-1234567-8"
+                            value={form.sss_no}
+                            onChange={(e) => setForm({ ...form, sss_no: e.target.value })}
+                            className="hris-input mt-1 w-full px-3 py-2 font-mono text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-[var(--ink-muted)]">
+                            PhilHealth No.
+                          </label>
+                          <input
+                            placeholder="02-012345678-9"
+                            value={form.philhealth_no}
+                            onChange={(e) => setForm({ ...form, philhealth_no: e.target.value })}
+                            className="hris-input mt-1 w-full px-3 py-2 font-mono text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-[var(--ink-muted)]">
+                            Pag-IBIG (HDMF) No.
+                          </label>
+                          <input
+                            placeholder="1210-1234-5678"
+                            value={form.pagibig_no}
+                            onChange={(e) => setForm({ ...form, pagibig_no: e.target.value })}
+                            className="hris-input mt-1 w-full px-3 py-2 font-mono text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-[var(--ink-muted)]">
+                            TIN
+                          </label>
+                          <input
+                            placeholder="123-456-789-000"
+                            value={form.tin_no}
+                            onChange={(e) => setForm({ ...form, tin_no: e.target.value })}
+                            className="hris-input mt-1 w-full px-3 py-2 font-mono text-xs"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="border-t border-[var(--border)] pt-4">
+                      <p className="text-xs font-semibold text-[var(--ink-secondary)]">
+                        Annual Leave Credits (days)
+                      </p>
+                      <div className="mt-2 grid grid-cols-3 gap-3">
+                        <div>
+                          <label className="block text-xs font-medium text-[var(--ink-muted)]">
+                            Vacation (VL)
+                          </label>
+                          <input
+                            type="number"
+                            step="0.5"
+                            value={form.vl_credits}
+                            onChange={(e) => setForm({ ...form, vl_credits: e.target.value })}
+                            className="hris-input mt-1 w-full px-3 py-2 font-mono text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-[var(--ink-muted)]">
+                            Sick (SL)
+                          </label>
+                          <input
+                            type="number"
+                            step="0.5"
+                            value={form.sl_credits}
+                            onChange={(e) => setForm({ ...form, sl_credits: e.target.value })}
+                            className="hris-input mt-1 w-full px-3 py-2 font-mono text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-medium text-[var(--ink-muted)]">
+                            Service Incentive (SIL)
+                          </label>
+                          <input
+                            type="number"
+                            step="0.5"
+                            value={form.sil_credits}
+                            onChange={(e) => setForm({ ...form, sil_credits: e.target.value })}
+                            className="hris-input mt-1 w-full px-3 py-2 font-mono text-sm"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
 
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              {/* Footer Actions */}
+              <div className="flex items-center justify-between gap-2 border-t border-[var(--border)] bg-[var(--surface-subtle)]/65 px-6 py-4">
                 <div>
-                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">Pay Basis</label>
-                  <select
-                    value={form.pay_basis}
-                    onChange={(e) => setForm({ ...form, pay_basis: e.target.value as PayBasis })}
-                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
-                  >
-                    <option value="daily">Daily Rate</option>
-                    <option value="monthly">Monthly Fixed</option>
-                  </select>
+                  {modalStep > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError('');
+                        setModalStep((prev) => (prev > 0 ? ((prev - 1) as 0 | 1 | 2) : prev));
+                      }}
+                      className="hris-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-sm"
+                    >
+                      <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                      Back
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setModalOpen(false)}
+                      className="hris-btn-secondary px-4 py-2 text-sm"
+                    >
+                      Cancel
+                    </button>
+                  )}
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">Base Rate (₱)</label>
-                  <input
-                    type="number"
-                    required
-                    value={form.base_rate}
-                    onChange={(e) => setForm({ ...form, base_rate: e.target.value })}
-                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">Allowance</label>
-                  <input
-                    type="number"
-                    value={form.allowance_per_cutoff}
-                    onChange={(e) => setForm({ ...form, allowance_per_cutoff: e.target.value })}
-                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
-                    {editingId ? 'Reset PIN (optional)' : '4-Digit PIN'}
-                  </label>
-                  <input
-                    required={!editingId}
-                    maxLength={4}
-                    placeholder={editingId ? 'Keep current' : '1234'}
-                    value={form.kiosk_pin}
-                    onChange={(e) =>
-                      setForm({ ...form, kiosk_pin: e.target.value.replace(/\D/g, '').slice(0, 4) })
-                    }
-                    className="hris-input mt-1 w-full px-3 py-2 font-mono text-sm"
-                  />
-                </div>
-              </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
-                    Rest Days / Week
-                  </label>
-                  <select
-                    value={form.rest_days_per_week}
-                    onChange={(e) =>
-                      setForm({ ...form, rest_days_per_week: Number(e.target.value) === 2 ? 2 : 1 })
-                    }
-                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
-                  >
-                    <option value={1}>1 Rest Day / wk (26 days/mo)</option>
-                    <option value={2}>2 Rest Days / wk (22 days/mo)</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">Hire Date</label>
-                  <input
-                    type="date"
-                    value={form.hire_date}
-                    onChange={(e) => setForm({ ...form, hire_date: e.target.value })}
-                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">Phone</label>
-                  <input
-                    value={form.phone}
-                    onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
-                  />
-                </div>
-              </div>
+                <div className="flex items-center gap-2">
+                  {editingId && modalStep < 2 && (
+                    <button
+                      type="submit"
+                      disabled={saving}
+                      className="hris-btn-secondary px-4 py-2 text-sm"
+                    >
+                      {saving ? 'Saving...' : 'Save Changes'}
+                    </button>
+                  )}
 
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">SSS No.</label>
-                  <input
-                    value={form.sss_no}
-                    onChange={(e) => setForm({ ...form, sss_no: e.target.value })}
-                    className="hris-input mt-1 w-full px-3 py-2 font-mono text-xs"
-                  />
+                  {modalStep < 2 ? (
+                    <button
+                      type="button"
+                      onClick={handleNextStep}
+                      className="hris-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-sm"
+                    >
+                      Continue
+                      <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  ) : (
+                    <button
+                      type="submit"
+                      disabled={saving}
+                      className="hris-btn-primary inline-flex items-center gap-1.5 px-5 py-2 text-sm"
+                    >
+                      <Check className="h-4 w-4" aria-hidden="true" />
+                      {saving ? 'Saving...' : editingId ? 'Save Changes' : 'Create Employee'}
+                    </button>
+                  )}
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">PhilHealth No.</label>
-                  <input
-                    value={form.philhealth_no}
-                    onChange={(e) => setForm({ ...form, philhealth_no: e.target.value })}
-                    className="hris-input mt-1 w-full px-3 py-2 font-mono text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">Pag-IBIG No.</label>
-                  <input
-                    value={form.pagibig_no}
-                    onChange={(e) => setForm({ ...form, pagibig_no: e.target.value })}
-                    className="hris-input mt-1 w-full px-3 py-2 font-mono text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">TIN</label>
-                  <input
-                    value={form.tin_no}
-                    onChange={(e) => setForm({ ...form, tin_no: e.target.value })}
-                    className="hris-input mt-1 w-full px-3 py-2 font-mono text-xs"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">VL Credits</label>
-                  <input
-                    type="number"
-                    step="0.5"
-                    value={form.vl_credits}
-                    onChange={(e) => setForm({ ...form, vl_credits: e.target.value })}
-                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">SL Credits</label>
-                  <input
-                    type="number"
-                    step="0.5"
-                    value={form.sl_credits}
-                    onChange={(e) => setForm({ ...form, sl_credits: e.target.value })}
-                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">SIL Credits</label>
-                  <input
-                    type="number"
-                    step="0.5"
-                    value={form.sil_credits}
-                    onChange={(e) => setForm({ ...form, sil_credits: e.target.value })}
-                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
-                  />
-                </div>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-3 border-t border-[var(--border)]">
-                <button
-                  type="button"
-                  onClick={() => setModalOpen(false)}
-                  className="hris-btn-secondary px-4 py-2 text-sm"
-                >
-                  Cancel
-                </button>
-                <button type="submit" className="hris-btn-primary px-5 py-2 text-sm">
-                  Save Employee
-                </button>
               </div>
             </form>
           </div>
