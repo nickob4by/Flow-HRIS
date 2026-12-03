@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch, getAdminToken, setAdminToken } from '../../lib/api';
+import { computePayPeriodRange, describePayCycle, WEEKDAY_NAMES } from '../../lib/format';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { NotificationBanner } from '../NotificationBanner';
 import type { CompanySettings, Department, PayFrequency } from '../../../server/types';
@@ -448,10 +449,136 @@ export function SettingsTab() {
                 }
                 className="hris-input mt-1 w-full px-3 py-2 text-sm"
               >
-                <option value="semi-monthly">Semi-Monthly (15th / 30th)</option>
+                <option value="semi-monthly">Semi-Monthly (2x / month)</option>
                 <option value="weekly">Weekly</option>
                 <option value="monthly">Monthly</option>
               </select>
+            </div>
+
+            {settings.pay_frequency === 'weekly' && (
+              <div>
+                <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                  Week Starts On
+                </label>
+                <select
+                  value={settings.week_start_day ?? 1}
+                  onChange={(e) =>
+                    setSettings({ ...settings, week_start_day: Number(e.target.value) })
+                  }
+                  className="hris-input mt-1 w-full px-3 py-2 text-sm"
+                >
+                  {WEEKDAY_NAMES.map((dayName, idx) => (
+                    <option key={dayName} value={idx}>
+                      {dayName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {settings.pay_frequency === 'monthly' && (
+              <div>
+                <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                  Monthly Cutoff Start Day
+                </label>
+                <select
+                  value={settings.monthly_cutoff_start_day ?? 1}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      monthly_cutoff_start_day: Number(e.target.value),
+                    })
+                  }
+                  className="hris-input mt-1 w-full px-3 py-2 text-sm"
+                >
+                  <option value={1}>1st – End of Month</option>
+                  <option value={26}>26th – 25th</option>
+                  <option value={21}>21st – 20th</option>
+                  <option value={16}>16th – 15th</option>
+                  <option value={11}>11th – 10th</option>
+                  <option value={6}>6th – 5th</option>
+                </select>
+              </div>
+            )}
+
+            {settings.pay_frequency === 'semi-monthly' && (
+              <div className="col-span-2 sm:col-span-2">
+                <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                  Semi-Monthly Cutoff Split
+                </label>
+                <div className="mt-1 flex flex-wrap items-center gap-2">
+                  {[
+                    { label: '1st–15th / 16th–End', s: 1, e: 15 },
+                    { label: '11th–25th / 26th–10th', s: 11, e: 25 },
+                    { label: '6th–20th / 21st–5th', s: 6, e: 20 },
+                  ].map((p) => {
+                    const active =
+                      (settings.semi_cutoff_1_start ?? 1) === p.s &&
+                      (settings.semi_cutoff_1_end ?? 15) === p.e;
+                    return (
+                      <button
+                        key={p.label}
+                        type="button"
+                        onClick={() =>
+                          setSettings({
+                            ...settings,
+                            semi_cutoff_1_start: p.s,
+                            semi_cutoff_1_end: p.e,
+                          })
+                        }
+                        className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
+                          active
+                            ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                            : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]'
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    );
+                  })}
+                  <div className="flex items-center gap-1.5 text-xs text-[var(--ink-muted)]">
+                    <span>Custom:</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={27}
+                      aria-label="1st cutoff start day"
+                      value={settings.semi_cutoff_1_start ?? 1}
+                      onChange={(e) =>
+                        setSettings({
+                          ...settings,
+                          semi_cutoff_1_start: Math.min(27, Math.max(1, Number(e.target.value) || 1)),
+                        })
+                      }
+                      className="hris-input w-14 px-2 py-1 text-center font-mono text-xs"
+                    />
+                    <span>–</span>
+                    <input
+                      type="number"
+                      min={2}
+                      max={28}
+                      aria-label="1st cutoff end day"
+                      value={settings.semi_cutoff_1_end ?? 15}
+                      onChange={(e) =>
+                        setSettings({
+                          ...settings,
+                          semi_cutoff_1_end: Math.min(28, Math.max(2, Number(e.target.value) || 15)),
+                        })
+                      }
+                      className="hris-input w-14 px-2 py-1 text-center font-mono text-xs"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="col-span-2 sm:col-span-3 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)]/70 px-3.5 py-2 text-xs text-[var(--ink-secondary)]">
+              <span className="font-semibold text-[var(--ink)]">{describePayCycle(settings)}</span>
+              {' · '}Current cycle:{' '}
+              <span className="font-mono font-semibold text-[var(--ink)]">
+                {computePayPeriodRange(settings, 'current').start} →{' '}
+                {computePayPeriodRange(settings, 'current').end}
+              </span>
             </div>
             <div>
               <label className="block text-xs font-semibold text-[var(--ink-secondary)]">

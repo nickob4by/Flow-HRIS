@@ -12,6 +12,10 @@ export interface CompanySettings {
   company_address: string;
   company_tin: string;
   pay_frequency: PayFrequency;
+  week_start_day?: number; // 0=Sun..6=Sat (for weekly)
+  semi_cutoff_1_start?: number; // 1..28 (for semi-monthly)
+  semi_cutoff_1_end?: number; // 1..28 (for semi-monthly)
+  monthly_cutoff_start_day?: number; // 1..28 (1 = 1st..End of month, N>1 = Nth..N-1th)
   standard_hours_per_day: number;
   working_days_per_month: number;
   late_grace_minutes: number;

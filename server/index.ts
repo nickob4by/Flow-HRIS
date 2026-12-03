@@ -1933,6 +1933,11 @@ app.put('/api/admin/settings', requireAdmin, (req: AuthedRequest, res: Response)
     return;
   }
 
+  const weekStartDay = Math.min(6, Math.max(0, Math.round(Number(b.week_start_day ?? cur.week_start_day ?? 1))));
+  const semiStart = Math.min(28, Math.max(1, Math.round(Number(b.semi_cutoff_1_start ?? cur.semi_cutoff_1_start ?? 1))));
+  const semiEnd = Math.min(28, Math.max(1, Math.round(Number(b.semi_cutoff_1_end ?? cur.semi_cutoff_1_end ?? 15))));
+  const monthlyStart = Math.min(28, Math.max(1, Math.round(Number(b.monthly_cutoff_start_day ?? cur.monthly_cutoff_start_day ?? 1))));
+
   db.prepare(
     `
     UPDATE settings SET
@@ -1940,6 +1945,10 @@ app.put('/api/admin/settings', requireAdmin, (req: AuthedRequest, res: Response)
       company_address = ?,
       company_tin = ?,
       pay_frequency = ?,
+      week_start_day = ?,
+      semi_cutoff_1_start = ?,
+      semi_cutoff_1_end = ?,
+      monthly_cutoff_start_day = ?,
       standard_hours_per_day = ?,
       working_days_per_month = ?,
       late_grace_minutes = ?,
@@ -1961,6 +1970,10 @@ app.put('/api/admin/settings', requireAdmin, (req: AuthedRequest, res: Response)
     b.company_address ?? cur.company_address,
     b.company_tin ?? cur.company_tin,
     b.pay_frequency ?? cur.pay_frequency,
+    weekStartDay,
+    semiStart,
+    semiEnd,
+    monthlyStart,
     Number(b.standard_hours_per_day ?? cur.standard_hours_per_day),
     Number(b.working_days_per_month ?? cur.working_days_per_month),
     Number(b.late_grace_minutes ?? cur.late_grace_minutes),

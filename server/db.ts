@@ -192,6 +192,16 @@ const MIGRATIONS: Migration[] = [
       ensureColumn('employees', 'rest_days_per_week', 'INTEGER NOT NULL DEFAULT 1');
     },
   },
+  {
+    version: 5,
+    name: 'settings_pay_cycle_rules',
+    up: () => {
+      ensureColumn('settings', 'week_start_day', 'INTEGER NOT NULL DEFAULT 1');
+      ensureColumn('settings', 'semi_cutoff_1_start', 'INTEGER NOT NULL DEFAULT 1');
+      ensureColumn('settings', 'semi_cutoff_1_end', 'INTEGER NOT NULL DEFAULT 15');
+      ensureColumn('settings', 'monthly_cutoff_start_day', 'INTEGER NOT NULL DEFAULT 1');
+    },
+  },
 ];
 
 function runMigrations(): void {
@@ -244,6 +254,10 @@ export function initDatabase(): void {
       company_address TEXT NOT NULL DEFAULT 'BGC, Taguig City, Metro Manila, Philippines',
       company_tin TEXT NOT NULL DEFAULT '009-482-716-000',
       pay_frequency TEXT NOT NULL DEFAULT 'semi-monthly',
+      week_start_day INTEGER NOT NULL DEFAULT 1,
+      semi_cutoff_1_start INTEGER NOT NULL DEFAULT 1,
+      semi_cutoff_1_end INTEGER NOT NULL DEFAULT 15,
+      monthly_cutoff_start_day INTEGER NOT NULL DEFAULT 1,
       standard_hours_per_day REAL NOT NULL DEFAULT 8,
       working_days_per_month INTEGER NOT NULL DEFAULT 22,
       late_grace_minutes INTEGER NOT NULL DEFAULT 10,

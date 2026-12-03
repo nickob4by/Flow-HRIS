@@ -12,7 +12,14 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
-import { downloadCsv, formatPeso, toPhtDateString } from '../../lib/format';
+import {
+  computePayPeriodRange,
+  describePayCycle,
+  downloadCsv,
+  formatPeso,
+  ordinalDay,
+  toPhtDateString,
+} from '../../lib/format';
 import { ConfirmDialog } from '../ConfirmDialog';
 import type { CompanySettings, PayrollItem, PayrollRun } from '../../../server/types';
 
@@ -63,20 +70,15 @@ export function PayrollTab() {
     });
   }, [items, search, deptFilter]);
 
-  const applyCutoffPreset = (half: 'first' | 'second') => {
-    const [y, m] = toPhtDateString().split('-').map(Number);
-    const mm = String(m).padStart(2, '0');
-    if (half === 'first') {
-      setPeriodStart(`${y}-${mm}-01`);
-      setPeriodEnd(`${y}-${mm}-15`);
-      setPayDate(`${y}-${mm}-15`);
-    } else {
-      const lastDay = new Date(y, m, 0).getDate();
-      const dd = String(lastDay).padStart(2, '0');
-      setPeriodStart(`${y}-${mm}-16`);
-      setPeriodEnd(`${y}-${mm}-${dd}`);
-      setPayDate(`${y}-${mm}-${dd}`);
-    }
+  const applyPeriodMode = (
+    mode: 'current' | 'previous' | 'first' | 'second',
+    cfg: CompanySettings | null = settings
+  ) => {
+    const activeCfg = cfg ?? { pay_frequency: 'semi-monthly' as const };
+    const range = computePayPeriodRange(activeCfg, mode);
+    setPeriodStart(range.start);
+    setPeriodEnd(range.end);
+    setPayDate(range.payDate);
   };
 
   const handleExportPayroll = () => {
@@ -153,6 +155,12 @@ export function PayrollTab() {
   };
 
   useEffect(() => {
+    apiFetch<{ settings: CompanySettings }>('/api/admin/settings', { auth: true })
+      .then((res) => {
+        setSettings(res.settings);
+        applyPeriodMode('current', res.settings);
+      })
+      .catch(() => {});
     loadRuns();
   }, []);
 
@@ -214,59 +222,112 @@ export function PayrollTab() {
       </div>
 
       {/* Generate Cutoff Form */}
-      <form onSubmit={handleGenerate} className="hris-panel flex flex-wrap items-end gap-3 p-4">
-        <div>
-          <label className="block text-xs font-semibold text-[var(--ink-secondary)]">Cutoff Start</label>
-          <input
-            type="date"
-            required
-            value={periodStart}
-            onChange={(e) => setPeriodStart(e.target.value)}
-            className="hris-input mt-1 px-3 py-2 text-sm"
-          />
-        </div>
-        <div>
-          <label className="block text-xs font-semibold text-[var(--ink-secondary)]">Cutoff End</label>
-          <input
-            type="date"
-            required
-            value={periodEnd}
-            onChange={(e) => setPeriodEnd(e.target.value)}
-            className="hris-input mt-1 px-3 py-2 text-sm"
-          />
-        </div>
-        <div>
-          <label className="block text-xs font-semibold text-[var(--ink-secondary)]">Pay Date</label>
-          <input
-            type="date"
-            required
-            value={payDate}
-            onChange={(e) => setPayDate(e.target.value)}
-            className="hris-input mt-1 px-3 py-2 text-sm"
-          />
-        </div>
-        <button
-          type="submit"
-          disabled={running}
-          className="hris-btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-sm"
-        >
-          <Play className="h-4 w-4" aria-hidden="true" />
-          {running ? 'Computing...' : 'Generate Payroll Run'}
-        </button>
-        <div className="flex items-center gap-1.5 ml-auto">
+      <form onSubmit={handleGenerate} className="hris-panel space-y-3 p-4">
+        {settings && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] pb-2.5 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ink-secondary)]">
+              <span className="h-2 w-2 rounded-full bg-[var(--accent)]" aria-hidden="true" />
+              {describePayCycle(settings)}
+            </span>
+            <div className="flex items-center gap-1.5">
+              {settings.pay_frequency === 'weekly' ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => applyPeriodMode('current')}
+                    className="hris-btn-secondary px-2.5 py-1 text-xs"
+                  >
+                    This Week
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyPeriodMode('previous')}
+                    className="hris-btn-secondary px-2.5 py-1 text-xs"
+                  >
+                    Last Week
+                  </button>
+                </>
+              ) : settings.pay_frequency === 'monthly' ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => applyPeriodMode('current')}
+                    className="hris-btn-secondary px-2.5 py-1 text-xs"
+                  >
+                    This Month
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyPeriodMode('previous')}
+                    className="hris-btn-secondary px-2.5 py-1 text-xs"
+                  >
+                    Last Month
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => applyPeriodMode('first')}
+                    className="hris-btn-secondary px-2.5 py-1 text-xs"
+                  >
+                    {ordinalDay(settings.semi_cutoff_1_start ?? 1)}–
+                    {ordinalDay(settings.semi_cutoff_1_end ?? 15)}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyPeriodMode('second')}
+                    className="hris-btn-secondary px-2.5 py-1 text-xs"
+                  >
+                    {ordinalDay((settings.semi_cutoff_1_end ?? 15) + 1)}–
+                    {(settings.semi_cutoff_1_start ?? 1) === 1
+                      ? 'End'
+                      : ordinalDay((settings.semi_cutoff_1_start ?? 1) - 1)}
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-end gap-3">
+          <div>
+            <label className="block text-xs font-semibold text-[var(--ink-secondary)]">Cutoff Start</label>
+            <input
+              type="date"
+              required
+              value={periodStart}
+              onChange={(e) => setPeriodStart(e.target.value)}
+              className="hris-input mt-1 px-3 py-2 text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-[var(--ink-secondary)]">Cutoff End</label>
+            <input
+              type="date"
+              required
+              value={periodEnd}
+              onChange={(e) => setPeriodEnd(e.target.value)}
+              className="hris-input mt-1 px-3 py-2 text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-[var(--ink-secondary)]">Pay Date</label>
+            <input
+              type="date"
+              required
+              value={payDate}
+              onChange={(e) => setPayDate(e.target.value)}
+              className="hris-input mt-1 px-3 py-2 text-sm"
+            />
+          </div>
           <button
-            type="button"
-            onClick={() => applyCutoffPreset('first')}
-            className="hris-btn-secondary px-2.5 py-2 text-xs"
+            type="submit"
+            disabled={running}
+            className="hris-btn-primary ml-auto inline-flex items-center gap-2 px-5 py-2.5 text-sm"
           >
-            1st–15th
-          </button>
-          <button
-            type="button"
-            onClick={() => applyCutoffPreset('second')}
-            className="hris-btn-secondary px-2.5 py-2 text-xs"
-          >
-            16th–End
+            <Play className="h-4 w-4" aria-hidden="true" />
+            {running ? 'Computing...' : 'Generate Payroll Run'}
           </button>
         </div>
       </form>
