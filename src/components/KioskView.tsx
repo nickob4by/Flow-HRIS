@@ -1408,7 +1408,7 @@ export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
                     </div>
                   )}
 
-                  {/* TAB 2: MY WEEKLY SCHEDULE */}
+                  {/* TAB 2: MY WEEKLY SCHEDULE (Horizontal 7-Day Strip) */}
                   {sessionTab === 'schedule' && (
                     <div className="space-y-4 p-6">
                       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1417,9 +1417,18 @@ export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
                             My Weekly Schedule
                           </h2>
                           <p className="text-xs text-[var(--ink-muted)] tabular-nums">
-                            {schedData
-                              ? `${schedData.week_start} to ${schedData.week_end}`
-                              : 'Loading week...'}
+                            {schedData ? (
+                              <>
+                                {schedData.week_start} to {schedData.week_end}
+                                {' · '}
+                                {schedData.schedules.filter((s) => !s.is_rest_day).length} shift
+                                {schedData.schedules.filter((s) => !s.is_rest_day).length === 1 ? '' : 's'}
+                                {schedData.schedules.some((s) => s.is_rest_day) &&
+                                  ` · ${schedData.schedules.filter((s) => s.is_rest_day).length} rest day`}
+                              </>
+                            ) : (
+                              'Loading week...'
+                            )}
                           </p>
                         </div>
 
@@ -1450,93 +1459,119 @@ export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
                       </div>
 
                       {schedLoading && !schedData ? (
-                        <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]/50 px-4 py-10 text-center text-xs text-[var(--ink-muted)]">
+                        <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]/50 px-4 py-12 text-center text-xs text-[var(--ink-muted)]">
                           Loading your schedule...
                         </div>
                       ) : schedData ? (
-                        <div className="divide-y divide-[var(--border)] overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
-                          {Array.from({ length: 7 }, (_, idx) => {
-                            const [sy, sm, sd] = schedData.week_start.split('-').map(Number);
-                            const dt = new Date(Date.UTC(sy, sm - 1, sd + idx));
-                            const iso = dt.toISOString().slice(0, 10);
-                            const dayName = dt.toLocaleDateString('en-US', {
-                              weekday: 'short',
-                              timeZone: 'UTC',
-                            });
-                            const shortDate = dt.toLocaleDateString('en-US', {
-                              month: 'short',
-                              day: 'numeric',
-                              timeZone: 'UTC',
-                            });
-                            const isToday = iso === schedData.today;
-                            const sched = schedData.schedules.find((s) => s.work_date === iso);
-                            const holiday = schedData.holidays.find((h) => h.holiday_date === iso);
-                            const leave = schedData.approved_leaves.find(
-                              (l) => l.start_date <= iso && l.end_date >= iso
-                            );
+                        <div className="overflow-x-auto rounded-xl border border-[var(--border)] bg-[var(--surface)]">
+                          <div className="grid min-w-[650px] grid-cols-7 divide-x divide-[var(--border)]">
+                            {Array.from({ length: 7 }, (_, idx) => {
+                              const [sy, sm, sd] = schedData.week_start.split('-').map(Number);
+                              const dt = new Date(Date.UTC(sy, sm - 1, sd + idx));
+                              const iso = dt.toISOString().slice(0, 10);
+                              const dayName = dt.toLocaleDateString('en-US', {
+                                weekday: 'short',
+                                timeZone: 'UTC',
+                              });
+                              const monthShort = dt.toLocaleDateString('en-US', {
+                                month: 'short',
+                                timeZone: 'UTC',
+                              });
+                              const dayNum = dt.getUTCDate();
+                              const isToday = iso === schedData.today;
+                              const sched = schedData.schedules.find((s) => s.work_date === iso);
+                              const holiday = schedData.holidays.find((h) => h.holiday_date === iso);
+                              const leave = schedData.approved_leaves.find(
+                                (l) => l.start_date <= iso && l.end_date >= iso
+                              );
 
-                            return (
-                              <div
-                                key={iso}
-                                className={`flex flex-wrap items-center justify-between gap-3 px-4 py-3 ${
-                                  isToday ? 'bg-[var(--accent-soft)]/45' : ''
-                                }`}
-                              >
-                                <div className="flex items-center gap-3 min-w-[130px]">
-                                  <div className="w-12">
-                                    <p
-                                      className={`text-xs font-bold uppercase ${
-                                        isToday ? 'text-[var(--accent)]' : 'text-[var(--ink-muted)]'
-                                      }`}
-                                    >
-                                      {dayName}
-                                    </p>
-                                    <p className="font-mono text-xs font-semibold text-[var(--ink)]">
-                                      {shortDate}
+                              return (
+                                <div
+                                  key={iso}
+                                  className={`flex min-h-[164px] flex-col ${
+                                    isToday ? 'bg-[var(--accent-soft)]/35' : ''
+                                  }`}
+                                >
+                                  {/* Day Column Header */}
+                                  <div
+                                    className={`border-b border-[var(--border)] px-2.5 py-2.5 text-center ${
+                                      isToday
+                                        ? 'bg-[var(--accent-soft)]/70'
+                                        : 'bg-[var(--surface-subtle)]/55'
+                                    }`}
+                                  >
+                                    <div className="flex items-center justify-center gap-1">
+                                      <span
+                                        className={`text-[11px] font-bold uppercase tracking-wide ${
+                                          isToday ? 'text-[var(--accent)]' : 'text-[var(--ink-muted)]'
+                                        }`}
+                                      >
+                                        {dayName}
+                                      </span>
+                                      {isToday && (
+                                        <span
+                                          className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]"
+                                          title="Today"
+                                        />
+                                      )}
+                                    </div>
+                                    <p className="mt-0.5 font-mono text-sm font-bold text-[var(--ink)] tabular-nums">
+                                      {monthShort} {dayNum}
                                     </p>
                                   </div>
-                                  {isToday && (
-                                    <span className="rounded-full bg-[var(--accent)] px-2 py-0.5 text-[10px] font-bold uppercase text-[var(--accent-ink)]">
-                                      Today
-                                    </span>
-                                  )}
-                                </div>
 
-                                <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
-                                  {holiday && (
-                                    <span className="rounded-md border border-[var(--warn-border)] bg-[var(--warn-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--warn)]">
-                                      {holiday.name} ({holiday.holiday_type === 'regular' ? '200%' : '130%'})
-                                    </span>
-                                  )}
-                                  {leave && (
-                                    <span className="rounded-md border border-[var(--ok-border)] bg-[var(--ok-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--ok)]">
-                                      Approved {leave.leave_type}
-                                    </span>
-                                  )}
-                                  {sched ? (
-                                    <span
-                                      className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold ${scheduleBadgeClasses(
-                                        sched.color,
-                                        sched.is_rest_day
-                                      )}`}
-                                    >
-                                      <span>{sched.label}</span>
-                                      {!sched.is_rest_day && sched.shift_start && sched.shift_end && (
-                                        <span className="font-mono text-[11px] opacity-85">
-                                          {formatShiftTime12(sched.shift_start)} –{' '}
-                                          {formatShiftTime12(sched.shift_end)}
+                                  {/* Day Body */}
+                                  <div className="flex flex-1 flex-col justify-between gap-2 p-2.5">
+                                    {sched ? (
+                                      <div
+                                        className={`rounded-lg border px-2 py-2 text-center ${scheduleBadgeClasses(
+                                          sched.color,
+                                          sched.is_rest_day
+                                        )}`}
+                                      >
+                                        <p className="text-xs font-bold leading-tight">
+                                          {sched.label}
+                                        </p>
+                                        {!sched.is_rest_day && sched.shift_start && sched.shift_end ? (
+                                          <p className="mt-1 font-mono text-[11px] leading-tight opacity-85">
+                                            {formatShiftTime12(sched.shift_start).replace(':00 ', '')}
+                                            {' – '}
+                                            {formatShiftTime12(sched.shift_end).replace(':00 ', '')}
+                                          </p>
+                                        ) : (
+                                          <p className="mt-1 text-[10px] opacity-80">Day Off</p>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <div className="flex flex-1 items-center justify-center rounded-lg border border-dashed border-[var(--border)] px-2 py-3 text-center">
+                                        <span className="text-[11px] text-[var(--ink-muted)]">
+                                          Not set
                                         </span>
-                                      )}
-                                    </span>
-                                  ) : (
-                                    <span className="text-xs italic text-[var(--ink-muted)]">
-                                      Not assigned yet
-                                    </span>
-                                  )}
+                                      </div>
+                                    )}
+
+                                    {(holiday || leave) && (
+                                      <div className="space-y-1">
+                                        {holiday && (
+                                          <div
+                                            title={`${holiday.name} (${holiday.holiday_type === 'regular' ? '200%' : '130%'})`}
+                                            className="truncate rounded-md border border-[var(--warn-border)] bg-[var(--warn-soft)] px-1.5 py-0.5 text-center text-[10px] font-semibold text-[var(--warn)]"
+                                          >
+                                            {holiday.name}
+                                          </div>
+                                        )}
+                                        {leave && (
+                                          <div className="rounded-md border border-[var(--ok-border)] bg-[var(--ok-soft)] px-1.5 py-0.5 text-center text-[10px] font-semibold text-[var(--ok)]">
+                                            {leave.leave_type} Leave
+                                          </div>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
                                 </div>
-                              </div>
-                            );
-                          })}
+                              );
+                            })}
+                          </div>
                         </div>
                       ) : null}
 
