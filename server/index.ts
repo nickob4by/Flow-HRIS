@@ -692,6 +692,75 @@ app.post('/api/kiosk/schedule', (req: Request, res: Response) => {
   });
 });
 
+app.post('/api/kiosk/requests', (req: Request, res: Response) => {
+  const { employee_id, pin } = req.body as { employee_id?: number; pin?: string };
+  const emp = authenticateKioskEmployee(req, res, employee_id, pin);
+  if (!emp) return;
+
+  const leaves = db
+    .prepare('SELECT * FROM leave_requests WHERE employee_id = ? ORDER BY id DESC LIMIT 50')
+    .all(emp.id);
+  const overtimes = db
+    .prepare('SELECT * FROM overtime_requests WHERE employee_id = ? ORDER BY id DESC LIMIT 50')
+    .all(emp.id);
+  const corrections = db
+    .prepare(
+      'SELECT * FROM time_correction_requests WHERE employee_id = ? ORDER BY id DESC LIMIT 50'
+    )
+    .all(emp.id);
+
+  res.json({ leaves, overtimes, corrections });
+});
+
+app.post('/api/kiosk/requests/cancel', (req: Request, res: Response) => {
+  const { employee_id, pin, kind, id } = req.body as {
+    employee_id?: number;
+    pin?: string;
+    kind?: 'leave' | 'overtime' | 'correction';
+    id?: number;
+  };
+  const emp = authenticateKioskEmployee(req, res, employee_id, pin);
+  if (!emp) return;
+
+  const targetId = Number(id);
+  if (!Number.isFinite(targetId) || targetId <= 0) {
+    res.status(400).json({ error: 'Invalid request ID.' });
+    return;
+  }
+
+  const tableByKind: Record<string, string> = {
+    leave: 'leave_requests',
+    overtime: 'overtime_requests',
+    correction: 'time_correction_requests',
+  };
+  const table = kind ? tableByKind[kind] : undefined;
+  if (!table) {
+    res.status(400).json({ error: 'Invalid request type.' });
+    return;
+  }
+
+  const existing = db
+    .prepare(`SELECT id, status FROM ${table} WHERE id = ? AND employee_id = ?`)
+    .get(targetId, emp.id) as { id: number; status: string } | undefined;
+
+  if (!existing) {
+    res.status(404).json({ error: 'Request not found.' });
+    return;
+  }
+  if (existing.status !== 'pending') {
+    res.status(409).json({
+      error: `Cannot cancel — this request has already been ${existing.status} by HR.`,
+    });
+    return;
+  }
+
+  db.prepare(`DELETE FROM ${table} WHERE id = ? AND employee_id = ? AND status = 'pending'`).run(
+    targetId,
+    emp.id
+  );
+  res.json({ ok: true, message: 'Pending request cancelled.' });
+});
+
 app.post('/api/kiosk/dtr', (req: Request, res: Response) => {
   const { employee_id, pin, range } = req.body as {
     employee_id?: number;

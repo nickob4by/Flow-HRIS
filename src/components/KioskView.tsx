@@ -13,6 +13,7 @@ import {
   CalendarClock,
   CalendarDays,
   CalendarPlus,
+  ClipboardList,
   Clock,
   Coffee,
   Delete,
@@ -35,12 +36,19 @@ import type {
   AttendanceLog,
   CorrectionField,
   Holiday,
+  LeaveRequest,
   LeaveType,
   OvertimeRequest,
   PunchAction,
   ShiftSchedule,
   TimeCorrectionRequest,
 } from '../../server/types';
+
+interface KioskRequestsPayload {
+  leaves: LeaveRequest[];
+  overtimes: OvertimeRequest[];
+  corrections: TimeCorrectionRequest[];
+}
 
 interface KioskSchedulePayload {
   week_start: string;
@@ -195,13 +203,17 @@ export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
 
   // Verified session state
   const [session, setSession] = useState<VerifiedSession | null>(null);
-  const [sessionTab, setSessionTab] = useState<'punch' | 'schedule' | 'dtr' | 'requests' | 'pin'>('punch');
+  const [sessionTab, setSessionTab] = useState<
+    'punch' | 'schedule' | 'dtr' | 'requests' | 'status' | 'pin'
+  >('punch');
   const [sessionTabDir, setSessionTabDir] = useState<'forward' | 'backward'>('forward');
-  const kioskTabOrder = ['punch', 'schedule', 'dtr', 'requests', 'pin'] as const;
+  const kioskTabOrder = ['punch', 'schedule', 'dtr', 'requests', 'status', 'pin'] as const;
   const kioskTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const [kioskPill, setKioskPill] = useState<{ left: number; width: number } | null>(null);
 
-  const switchSessionTab = (next: 'punch' | 'schedule' | 'dtr' | 'requests' | 'pin') => {
+  const switchSessionTab = (
+    next: 'punch' | 'schedule' | 'dtr' | 'requests' | 'status' | 'pin'
+  ) => {
     if (next === sessionTab) return;
     const prevIdx = kioskTabOrder.indexOf(sessionTab);
     const nextIdx = kioskTabOrder.indexOf(next);
@@ -216,6 +228,19 @@ export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
       setKioskPill({ left: el.offsetLeft, width: el.offsetWidth });
     }
   }, [session, sessionTab]);
+
+  // Employee "My Requests" status tracking state
+  const [myRequests, setMyRequests] = useState<KioskRequestsPayload | null>(null);
+  const [myReqLoading, setMyReqLoading] = useState(false);
+  const [myReqStatusFilter, setMyReqStatusFilter] = useState<
+    'all' | 'pending' | 'approved' | 'rejected'
+  >('all');
+  const [myReqKindFilter, setMyReqKindFilter] = useState<
+    'all' | 'leave' | 'overtime' | 'correction'
+  >('all');
+  const [cancellingKey, setCancellingKey] = useState<string | null>(null);
+  const [myReqNotice, setMyReqNotice] = useState('');
+  const [myReqError, setMyReqError] = useState('');
   const [punchMessage, setPunchMessage] = useState('');
   const [punchAlerts, setPunchAlerts] = useState<string[]>([]);
   const [punchError, setPunchError] = useState('');
@@ -523,6 +548,152 @@ export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
     [session, dtrRange]
   );
 
+  const loadMyRequests = useCallback(async () => {
+    if (!session) return;
+    setMyReqLoading(true);
+    try {
+      const data = await apiFetch<KioskRequestsPayload>('/api/kiosk/requests', {
+        method: 'POST',
+        body: JSON.stringify({
+          employee_id: session.employee.id,
+          pin: session.pin,
+        }),
+      });
+      setMyRequests(data);
+    } catch {
+      // ignore transient error
+    } finally {
+      setMyReqLoading(false);
+    }
+  }, [session]);
+
+  useEffect(() => {
+    if (session) {
+      loadMyRequests();
+    } else {
+      setMyRequests(null);
+      setMyReqNotice('');
+      setMyReqError('');
+    }
+  }, [session, loadMyRequests]);
+
+  useEffect(() => {
+    if (session && sessionTab === 'status') {
+      loadMyRequests();
+    }
+  }, [session, sessionTab, loadMyRequests]);
+
+  const handleCancelMyRequest = async (
+    kind: 'leave' | 'overtime' | 'correction',
+    id: number
+  ) => {
+    if (!session) return;
+    const key = `${kind}-${id}`;
+    setCancellingKey(key);
+    setMyReqError('');
+    setMyReqNotice('');
+    try {
+      const res = await apiFetch<{ message: string }>('/api/kiosk/requests/cancel', {
+        method: 'POST',
+        body: JSON.stringify({
+          employee_id: session.employee.id,
+          pin: session.pin,
+          kind,
+          id,
+        }),
+      });
+      setMyReqNotice(res.message);
+      await loadMyRequests();
+    } catch (err) {
+      setMyReqError((err as Error).message);
+    } finally {
+      setCancellingKey(null);
+    }
+  };
+
+  const unifiedRequests = useMemo(() => {
+    if (!myRequests) return [];
+    const fieldLabel: Record<string, string> = {
+      time_in: 'Time In',
+      break_out: 'Break Out',
+      break_in: 'Break In',
+      time_out: 'Time Out',
+      clear_time_out: 'Clear Time Out',
+    };
+    const items: Array<{
+      key: string;
+      id: number;
+      kind: 'leave' | 'overtime' | 'correction';
+      title: string;
+      dateLabel: string;
+      detail: string;
+      reason: string;
+      status: 'pending' | 'approved' | 'rejected';
+      createdAt: string;
+    }> = [
+      ...myRequests.leaves.map((l) => ({
+        key: `leave-${l.id}`,
+        id: l.id,
+        kind: 'leave' as const,
+        title: `${l.leave_type} Leave`,
+        dateLabel: l.start_date === l.end_date ? l.start_date : `${l.start_date} → ${l.end_date}`,
+        detail: `${l.days} ${l.days === 1 ? 'day' : 'days'}`,
+        reason: l.reason,
+        status: l.status,
+        createdAt: l.created_at,
+      })),
+      ...myRequests.overtimes.map((o) => ({
+        key: `overtime-${o.id}`,
+        id: o.id,
+        kind: 'overtime' as const,
+        title: 'Overtime Claim',
+        dateLabel: o.work_date,
+        detail: `+${o.hours}h OT`,
+        reason: o.reason,
+        status: o.status,
+        createdAt: o.created_at,
+      })),
+      ...myRequests.corrections.map((c) => ({
+        key: `correction-${c.id}`,
+        id: c.id,
+        kind: 'correction' as const,
+        title: `DTR ${fieldLabel[c.field] ?? c.field}`,
+        dateLabel: c.work_date,
+        detail: c.field === 'clear_time_out' ? 'Clear punch' : c.requested_time,
+        reason: c.reason,
+        status: c.status,
+        createdAt: c.created_at,
+      })),
+    ];
+
+    const statusRank = (s: string) => (s === 'pending' ? 0 : 1);
+    return items.sort(
+      (a, b) => statusRank(a.status) - statusRank(b.status) || b.createdAt.localeCompare(a.createdAt)
+    );
+  }, [myRequests]);
+
+  const myReqCounts = useMemo(() => {
+    let pending = 0;
+    let approved = 0;
+    let rejected = 0;
+    for (const r of unifiedRequests) {
+      if (r.status === 'pending') pending += 1;
+      else if (r.status === 'approved') approved += 1;
+      else if (r.status === 'rejected') rejected += 1;
+    }
+    return { all: unifiedRequests.length, pending, approved, rejected };
+  }, [unifiedRequests]);
+
+  const filteredUnifiedRequests = useMemo(
+    () =>
+      unifiedRequests.filter((r) => {
+        if (myReqStatusFilter !== 'all' && r.status !== myReqStatusFilter) return false;
+        if (myReqKindFilter !== 'all' && r.kind !== myReqKindFilter) return false;
+        return true;
+      }),
+    [unifiedRequests, myReqStatusFilter, myReqKindFilter]
+  );
+
   const loadMySchedule = useCallback(
     async (week: 'current' | 'next') => {
       if (!session) return;
@@ -648,6 +819,7 @@ export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
       setCorrModalOpen(false);
       setDtrNotice(res.message);
       await loadMyDtr(dtrRange);
+      loadMyRequests();
     } catch (err) {
       setCorrError((err as Error).message);
     } finally {
@@ -692,10 +864,11 @@ export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
       setDtrNotice(res.message);
       setPunchAlerts((prev) => prev.filter((m) => !m.toLowerCase().includes('overtime')));
       if (sessionTab !== 'dtr') {
-        setSessionTab('dtr');
+        switchSessionTab('dtr');
       } else {
         await loadMyDtr(dtrRange);
       }
+      loadMyRequests();
     } catch (err) {
       setOtError((err as Error).message);
     } finally {
@@ -773,6 +946,7 @@ export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
       });
       setReqMessage(res.message);
       setReqReason('');
+      loadMyRequests();
     } catch (err) {
       setReqError((err as Error).message);
     } finally {
@@ -1213,6 +1387,12 @@ export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
                         { id: 'schedule' as const, label: 'My Schedule', icon: CalendarDays },
                         { id: 'dtr' as const, label: 'My DTR', icon: CalendarClock },
                         { id: 'requests' as const, label: 'Leave', icon: CalendarPlus },
+                        {
+                          id: 'status' as const,
+                          label: 'My Requests',
+                          icon: ClipboardList,
+                          badge: myReqCounts.pending,
+                        },
                         { id: 'pin' as const, label: 'Change PIN', icon: KeyRound },
                       ].map((t) => {
                         const Icon = t.icon;
@@ -1240,6 +1420,11 @@ export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
                               aria-hidden="true"
                             />
                             {t.label}
+                            {'badge' in t && (t.badge ?? 0) > 0 && (
+                              <span className="rounded-full bg-[var(--accent)] px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-[var(--accent-ink)]">
+                                {t.badge}
+                              </span>
+                            )}
                           </button>
                         );
                       })}
@@ -1996,6 +2181,186 @@ export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
                           </button>
                         </div>
                       </form>
+                    </div>
+                  )}
+
+                  {/* TAB 5: MY REQUESTS STATUS */}
+                  {sessionTab === 'status' && (
+                    <div
+                      key="tab-status"
+                      className={`space-y-4 p-6 ${
+                        sessionTabDir === 'forward' ? 'tab-enter-right' : 'tab-enter-left'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <h2 className="text-base font-bold text-[var(--ink)]">My Requests</h2>
+                          <p className="text-xs text-[var(--ink-muted)]">
+                            Track approval status for your leave, overtime, and DTR correction filings
+                          </p>
+                        </div>
+
+                        <select
+                          value={myReqKindFilter}
+                          onChange={(e) =>
+                            setMyReqKindFilter(
+                              e.target.value as 'all' | 'leave' | 'overtime' | 'correction'
+                            )
+                          }
+                          aria-label="Filter requests by type"
+                          className="hris-input px-3 py-1.5 text-xs"
+                        >
+                          <option value="all">All Types</option>
+                          <option value="leave">Leave</option>
+                          <option value="overtime">Overtime</option>
+                          <option value="correction">DTR Correction</option>
+                        </select>
+                      </div>
+
+                      {/* Status Filter Pills */}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(
+                          [
+                            { id: 'all', label: 'All', count: myReqCounts.all },
+                            { id: 'pending', label: 'Pending', count: myReqCounts.pending },
+                            { id: 'approved', label: 'Approved', count: myReqCounts.approved },
+                            { id: 'rejected', label: 'Rejected', count: myReqCounts.rejected },
+                          ] as const
+                        ).map((pill) => {
+                          const active = myReqStatusFilter === pill.id;
+                          return (
+                            <button
+                              key={pill.id}
+                              type="button"
+                              onClick={() => setMyReqStatusFilter(pill.id)}
+                              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
+                                active
+                                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                                  : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]'
+                              }`}
+                            >
+                              {pill.label}
+                              <span className="font-mono text-[11px] opacity-80">{pill.count}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {myReqNotice && (
+                        <NotificationBanner
+                          variant="success"
+                          message={myReqNotice}
+                          onDismiss={() => setMyReqNotice('')}
+                        />
+                      )}
+                      {myReqError && (
+                        <NotificationBanner
+                          variant="error"
+                          message={myReqError}
+                          onDismiss={() => setMyReqError('')}
+                        />
+                      )}
+
+                      {myReqLoading && !myRequests ? (
+                        <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]/50 px-4 py-10 text-center text-xs text-[var(--ink-muted)]">
+                          Loading your requests...
+                        </div>
+                      ) : filteredUnifiedRequests.length === 0 ? (
+                        <div className="rounded-xl border border-dashed border-[var(--border)] bg-[var(--surface-subtle)]/40 px-6 py-10 text-center space-y-3">
+                          <p className="text-sm font-semibold text-[var(--ink)]">
+                            {unifiedRequests.length === 0
+                              ? 'No requests submitted yet'
+                              : 'No requests match this filter'}
+                          </p>
+                          <p className="text-xs text-[var(--ink-muted)]">
+                            {unifiedRequests.length === 0
+                              ? 'Your leave, overtime, and DTR correction filings will appear here once submitted.'
+                              : 'Try switching back to All to view your full request history.'}
+                          </p>
+                          {unifiedRequests.length === 0 && (
+                            <div className="flex justify-center gap-2 pt-1">
+                              <button
+                                type="button"
+                                onClick={() => switchSessionTab('requests')}
+                                className="hris-btn-secondary px-3.5 py-1.5 text-xs"
+                              >
+                                File a Leave
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => switchSessionTab('dtr')}
+                                className="hris-btn-secondary px-3.5 py-1.5 text-xs"
+                              >
+                                Open My DTR
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="divide-y divide-[var(--border)] overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface)]">
+                          {filteredUnifiedRequests.map((item) => {
+                            const statusBadge =
+                              item.status === 'approved'
+                                ? 'border-[var(--ok-border)] bg-[var(--ok-soft)] text-[var(--ok)]'
+                                : item.status === 'rejected'
+                                  ? 'border-[var(--danger-border)] bg-[var(--danger-soft)] text-[var(--danger)]'
+                                  : 'border-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--warn)]';
+                            const kindBadge =
+                              item.kind === 'leave'
+                                ? 'bg-[var(--info-soft)] text-[var(--info)]'
+                                : item.kind === 'overtime'
+                                  ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                                  : 'bg-[var(--surface-subtle)] text-[var(--ink-secondary)]';
+                            const isCancelling = cancellingKey === item.key;
+
+                            return (
+                              <div
+                                key={item.key}
+                                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
+                              >
+                                <div className="min-w-0 flex-1 space-y-1">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span
+                                      className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${kindBadge}`}
+                                    >
+                                      {item.title}
+                                    </span>
+                                    <span className="font-mono text-xs font-semibold text-[var(--ink)]">
+                                      {item.dateLabel}
+                                    </span>
+                                    <span className="font-mono text-xs text-[var(--ink-muted)]">
+                                      · {item.detail}
+                                    </span>
+                                  </div>
+                                  {item.reason && (
+                                    <p className="text-xs text-[var(--ink-secondary)]">
+                                      {item.reason}
+                                    </p>
+                                  )}
+                                </div>
+
+                                <div className="flex shrink-0 items-center gap-2">
+                                  <span
+                                    className={`inline-flex rounded-md border px-2.5 py-1 text-xs font-semibold capitalize ${statusBadge}`}
+                                  >
+                                    {item.status}
+                                  </span>
+                                  {item.status === 'pending' && (
+                                    <button
+                                      type="button"
+                                      disabled={isCancelling}
+                                      onClick={() => handleCancelMyRequest(item.kind, item.id)}
+                                      className="rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2.5 py-1 text-xs font-semibold text-[var(--danger)] transition hover:brightness-95 disabled:opacity-50"
+                                    >
+                                      {isCancelling ? 'Cancelling...' : 'Cancel'}
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   )}
 
