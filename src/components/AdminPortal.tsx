@@ -1,0 +1,621 @@
+import { useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Banknote,
+  Calendar,
+  CalendarDays,
+  CheckCircle2,
+  CheckSquare,
+  Clock,
+  LayoutDashboard,
+  Lock,
+  Settings,
+  Users,
+} from 'lucide-react';
+import { apiFetch } from '../lib/api';
+import { formatPeso, formatTimePht } from '../lib/format';
+import { ThemeToggle } from './ThemeToggle';
+import { EmployeesTab } from './admin/EmployeesTab';
+import { SchedulesTab } from './admin/SchedulesTab';
+import { DtrTab } from './admin/DtrTab';
+import { PayrollTab } from './admin/PayrollTab';
+import { ApprovalsTab } from './admin/ApprovalsTab';
+import { HolidaysTab } from './admin/HolidaysTab';
+import { SettingsTab } from './admin/SettingsTab';
+import type { AttendanceLog, Holiday } from '../../server/types';
+
+type AdminTab =
+  | 'dashboard'
+  | 'employees'
+  | 'schedules'
+  | 'dtr'
+  | 'payroll'
+  | 'approvals'
+  | 'holidays'
+  | 'settings';
+
+type RosterFilter = 'all' | 'on_shift' | 'late' | 'undertime' | 'not_in' | 'off';
+
+interface RosterEntry {
+  employee_id: number;
+  employee_code: string;
+  employee_name: string;
+  department: string;
+  shift_label: string;
+  is_rest_day: boolean;
+  leave_type: string | null;
+  time_in: string | null;
+  break_out: string | null;
+  break_in: string | null;
+  time_out: string | null;
+  break_minutes: number;
+  auto_break: boolean;
+  regular_hours: number;
+  overtime_hours: number;
+  late_minutes: number;
+  undertime_minutes: number;
+  status: string;
+}
+
+interface DashboardException {
+  id: string;
+  kind: 'open_prev' | 'undertime' | 'late' | 'unapproved_ot' | 'auto_break';
+  employee_id: number;
+  employee_name: string;
+  department: string;
+  work_date: string;
+  detail: string;
+}
+
+interface DashboardData {
+  today: string;
+  cutoff?: { start: string; end: string };
+  nextHoliday?: Holiday | null;
+  stats: {
+    totalEmployees: number;
+    clockedIn: number;
+    onBreak: number;
+    completedToday: number;
+    lateToday: number;
+    undertimeToday?: number;
+    openPreviousDays?: number;
+    exceptionsCount?: number;
+    pendingRequests: number;
+    latestPayrollNet: number;
+  };
+  todayLogs: AttendanceLog[];
+  todayRoster?: RosterEntry[];
+  exceptions?: DashboardException[];
+}
+
+interface AdminPortalProps {
+  adminName: string;
+  onLockToKiosk: () => void;
+}
+
+export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
+  const [tab, setTab] = useState<AdminTab>('dashboard');
+  const [dash, setDash] = useState<DashboardData | null>(null);
+  const [rosterFilter, setRosterFilter] = useState<RosterFilter>('all');
+  const [dtrFocus, setDtrFocus] = useState<{ employeeId: number; workDate: string } | null>(null);
+
+  const openDtrFor = (employeeId: number, workDate: string) => {
+    setDtrFocus({ employeeId, workDate });
+    setTab('dtr');
+  };
+
+  const refreshDash = () => {
+    apiFetch<DashboardData>('/api/admin/dashboard', { auth: true })
+      .then(setDash)
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    refreshDash();
+  }, [tab]);
+
+  const pendingCount = dash?.stats.pendingRequests ?? 0;
+
+  const navItems: Array<{
+    id: AdminTab;
+    label: string;
+    icon: typeof LayoutDashboard;
+    badge?: number;
+  }> = [
+    { id: 'dashboard', label: 'Overview', icon: LayoutDashboard },
+    { id: 'employees', label: 'Employees', icon: Users },
+    { id: 'schedules', label: 'Schedules', icon: CalendarDays },
+    { id: 'dtr', label: 'DTR & Attendance', icon: Clock },
+    { id: 'payroll', label: 'Payroll', icon: Banknote },
+    { id: 'approvals', label: 'Approvals', icon: CheckSquare, badge: pendingCount },
+    { id: 'holidays', label: 'Holidays', icon: Calendar },
+    { id: 'settings', label: 'Settings', icon: Settings },
+  ];
+
+  const todayRoster = dash?.todayRoster ?? [];
+  const filteredRoster = todayRoster.filter((r) => {
+    if (rosterFilter === 'all') return true;
+    if (rosterFilter === 'on_shift') return r.status === 'Clocked In' || r.status === 'On Break';
+    if (rosterFilter === 'late') return r.late_minutes > 0;
+    if (rosterFilter === 'undertime') return r.undertime_minutes > 0;
+    if (rosterFilter === 'not_in') return r.status === 'Not In Yet';
+    if (rosterFilter === 'off') return r.status === 'Rest Day' || r.status === 'On Leave';
+    return true;
+  });
+
+  const exceptions = dash?.exceptions ?? [];
+  const exceptionsCount = dash?.stats.exceptionsCount ?? exceptions.length;
+
+  const rosterStatusBadge = (status: string) => {
+    if (status === 'Present')
+      return 'border-[var(--ok-border)] bg-[var(--ok-soft)] text-[var(--ok)]';
+    if (status === 'Clocked In')
+      return 'border-[var(--info-border)] bg-[var(--info-soft)] text-[var(--info)]';
+    if (status === 'On Break' || status === 'Late')
+      return 'border-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--warn)]';
+    return 'border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--ink-muted)]';
+  };
+
+  const exceptionBadge = (kind: DashboardException['kind']) => {
+    if (kind === 'open_prev' || kind === 'undertime') {
+      return {
+        label: kind === 'open_prev' ? 'Open Punch' : 'Undertime',
+        cls: 'border-[var(--danger-border)] bg-[var(--danger-soft)] text-[var(--danger)]',
+      };
+    }
+    if (kind === 'late') {
+      return {
+        label: 'Late',
+        cls: 'border-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--warn)]',
+      };
+    }
+    if (kind === 'unapproved_ot') {
+      return {
+        label: 'Unapproved OT',
+        cls: 'border-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--warn)]',
+      };
+    }
+    return {
+      label: 'Auto Break',
+      cls: 'border-[var(--info-border)] bg-[var(--info-soft)] text-[var(--info)]',
+    };
+  };
+
+  return (
+    <div className="flex min-h-screen bg-[var(--canvas)] text-[var(--ink)]">
+      {/* Sidebar */}
+      <aside className="no-print sticky top-0 hidden h-screen w-60 flex-none flex-col border-r border-[var(--border)] bg-[var(--sidebar)] md:flex">
+        <div className="flex items-center justify-between border-b border-[var(--border)] px-5 py-4">
+          <div className="flex items-center gap-2.5">
+            <span className="h-2.5 w-2.5 rounded-full bg-[var(--accent)]" aria-hidden="true" />
+            <div>
+              <p className="text-sm font-bold tracking-tight text-[var(--ink)]">FLOW HRIS</p>
+              <p className="text-[11px] text-[var(--ink-muted)]">PH Payroll &amp; DTR</p>
+            </div>
+          </div>
+          <ThemeToggle compact />
+        </div>
+
+        <nav className="flex-1 space-y-0.5 p-3 overflow-y-auto">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-sm font-medium transition ${
+                  active
+                    ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-xs ring-1 ring-[var(--border)]'
+                    : 'text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]'
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Icon
+                    className={`h-4 w-4 ${active ? 'text-[var(--accent)]' : 'text-[var(--ink-muted)]'}`}
+                    aria-hidden="true"
+                  />
+                  {item.label}
+                </span>
+                {item.badge !== undefined && item.badge > 0 && (
+                  <span className="rounded-full bg-[var(--accent)] px-1.5 py-0.5 font-mono text-[11px] font-bold leading-none text-[var(--accent-ink)]">
+                    {item.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="border-t border-[var(--border)] p-4 space-y-3">
+          <p className="text-xs text-[var(--ink-muted)] truncate">
+            Signed in as <span className="font-semibold text-[var(--ink)]">{adminName}</span>
+          </p>
+          <button
+            type="button"
+            onClick={onLockToKiosk}
+            className="hris-btn-primary flex w-full items-center justify-center gap-2 py-2 text-xs"
+          >
+            <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+            Lock to Kiosk
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <div className="flex flex-1 flex-col min-w-0">
+        {/* Mobile Top Bar */}
+        <header className="no-print flex items-center justify-between border-b border-[var(--border)] bg-[var(--surface)] px-4 py-3 md:hidden">
+          <div className="flex items-center gap-2">
+            <span className="h-2 w-2 rounded-full bg-[var(--accent)]" aria-hidden="true" />
+            <span className="text-sm font-bold text-[var(--ink)]">FLOW HRIS</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <ThemeToggle compact />
+            <button
+              type="button"
+              onClick={onLockToKiosk}
+              className="hris-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+            >
+              <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+              Kiosk
+            </button>
+          </div>
+        </header>
+
+        {/* Mobile Nav Strip */}
+        <div className="no-print flex gap-1 overflow-x-auto border-b border-[var(--border)] bg-[var(--sidebar)] px-4 py-2 md:hidden">
+          {navItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setTab(item.id)}
+              className={`flex-none inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold ${
+                tab === item.id
+                  ? 'bg-[var(--surface)] text-[var(--ink)] ring-1 ring-[var(--border)]'
+                  : 'text-[var(--ink-muted)]'
+              }`}
+            >
+              {item.label}
+              {item.badge !== undefined && item.badge > 0 && (
+                <span className="rounded-full bg-[var(--accent)] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[var(--accent-ink)]">
+                  {item.badge}
+                </span>
+              )}
+            </button>
+          ))}
+        </div>
+
+        <main className="mx-auto flex-1 p-5 sm:p-8 max-w-7xl w-full">
+          {tab === 'dashboard' && (
+            <div className="space-y-6">
+              {/* Header + Cutoff & Holiday Context Strip */}
+              <div className="flex flex-wrap items-end justify-between gap-3">
+                <div>
+                  <h1 className="text-2xl font-bold tracking-tight text-[var(--ink)]">
+                    Operations Overview
+                  </h1>
+                  <p className="mt-0.5 text-sm text-[var(--ink-muted)]">
+                    Live attendance ledger &amp; exceptions for {dash?.today ?? 'today'} (PHT)
+                  </p>
+                </div>
+
+                {dash?.cutoff && (
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 font-mono text-[var(--ink-secondary)]">
+                      <CalendarDays className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+                      Cutoff {dash.cutoff.start} → {dash.cutoff.end}
+                    </span>
+                    {dash.nextHoliday && (
+                      <button
+                        type="button"
+                        onClick={() => setTab('holidays')}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)]"
+                      >
+                        <Calendar className="h-3.5 w-3.5 text-[var(--warn)]" aria-hidden="true" />
+                        <span>
+                          Next:{' '}
+                          <strong className="text-[var(--ink)]">{dash.nextHoliday.name}</strong> (
+                          <span className="font-mono">{dash.nextHoliday.holiday_date}</span> ·{' '}
+                          {dash.nextHoliday.holiday_type === 'regular' ? '200%' : '130%'})
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Actionable Horizontal Ledger Strip */}
+              <div className="hris-panel grid grid-cols-2 divide-y divide-[var(--border)] sm:grid-cols-4 sm:divide-x sm:divide-y-0 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setTab('employees')}
+                  className="group p-5 text-left transition hover:bg-[var(--surface-hover)]"
+                >
+                  <div className="flex items-center justify-between">
+                    <p className="text-xs font-medium text-[var(--ink-muted)]">Active Staff</p>
+                    <ArrowRight className="h-3.5 w-3.5 text-[var(--ink-muted)] opacity-0 transition group-hover:opacity-100" />
+                  </div>
+                  <p className="mt-1.5 font-mono text-2xl font-bold text-[var(--ink)] tabular-nums">
+                    {dash?.stats.totalEmployees ?? 0}
+                  </p>
+                  <p className="mt-1 text-xs text-[var(--ink-muted)]">
+                    {dash?.stats.clockedIn ?? 0} in · {dash?.stats.onBreak ?? 0} on break ·{' '}
+                    {dash?.stats.completedToday ?? 0} done
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setTab('dtr')}
+                  className="group p-5 text-left transition hover:bg-[var(--surface-hover)]"
+                >
+                  <div className="flex items-center justify-between">
+                    <p className="text-xs font-medium text-[var(--ink-muted)]">
+                      Cutoff Exceptions
+                    </p>
+                    <ArrowRight className="h-3.5 w-3.5 text-[var(--ink-muted)] opacity-0 transition group-hover:opacity-100" />
+                  </div>
+                  <p
+                    className={`mt-1.5 font-mono text-2xl font-bold tabular-nums ${
+                      exceptionsCount > 0 ? 'text-[var(--danger)]' : 'text-[var(--ink)]'
+                    }`}
+                  >
+                    {exceptionsCount}
+                  </p>
+                  <p className="mt-1 text-xs text-[var(--ink-muted)]">
+                    {dash?.stats.lateToday ?? 0} late · {dash?.stats.undertimeToday ?? 0} UT today
+                    {(dash?.stats.openPreviousDays ?? 0) > 0
+                      ? ` · ${dash?.stats.openPreviousDays} open prev`
+                      : ''}
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setTab('approvals')}
+                  className="group p-5 text-left transition hover:bg-[var(--surface-hover)]"
+                >
+                  <div className="flex items-center justify-between">
+                    <p className="text-xs font-medium text-[var(--ink-muted)]">Pending Approvals</p>
+                    <ArrowRight className="h-3.5 w-3.5 text-[var(--ink-muted)] opacity-0 transition group-hover:opacity-100" />
+                  </div>
+                  <p
+                    className={`mt-1.5 font-mono text-2xl font-bold tabular-nums ${
+                      pendingCount > 0 ? 'text-[var(--warn)]' : 'text-[var(--ink)]'
+                    }`}
+                  >
+                    {pendingCount}
+                  </p>
+                  <p className="mt-1 text-xs text-[var(--ink-muted)]">
+                    DTR, Leave &amp; OT queue
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setTab('payroll')}
+                  className="group p-5 text-left transition hover:bg-[var(--surface-hover)]"
+                >
+                  <div className="flex items-center justify-between">
+                    <p className="text-xs font-medium text-[var(--ink-muted)]">Latest Net Payroll</p>
+                    <ArrowRight className="h-3.5 w-3.5 text-[var(--ink-muted)] opacity-0 transition group-hover:opacity-100" />
+                  </div>
+                  <p className="mt-1.5 font-mono text-2xl font-bold text-[var(--ok)] tabular-nums">
+                    {formatPeso(dash?.stats.latestPayrollNet ?? 0)}
+                  </p>
+                  <p className="mt-1 text-xs text-[var(--ink-muted)]">Most recent cutoff</p>
+                </button>
+              </div>
+
+              {/* 2-Column Operations Grid: Today's Live Roster + Needs Attention Feed */}
+              <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
+                {/* LEFT: Today's Live Roster (Scheduled vs Actual) */}
+                <div className="hris-panel overflow-hidden">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] px-5 py-3.5">
+                    <div>
+                      <h2 className="text-sm font-bold text-[var(--ink)]">
+                        Today&apos;s Live Roster ({filteredRoster.length})
+                      </h2>
+                      <p className="text-xs text-[var(--ink-muted)]">
+                        Scheduled shift vs. actual punches, tardiness, and undertime
+                      </p>
+                    </div>
+                    <div className="inline-flex flex-wrap gap-1">
+                      {(
+                        [
+                          { id: 'all', label: 'All' },
+                          { id: 'on_shift', label: 'On Shift' },
+                          { id: 'late', label: 'Late' },
+                          { id: 'undertime', label: 'Undertime' },
+                          { id: 'not_in', label: 'Not In Yet' },
+                          { id: 'off', label: 'Rest / Leave' },
+                        ] as Array<{ id: RosterFilter; label: string }>
+                      ).map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => setRosterFilter(f.id)}
+                          className={`rounded-md px-2.5 py-1 text-xs font-semibold transition ${
+                            rosterFilter === f.id
+                              ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                              : 'text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]'
+                          }`}
+                        >
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {filteredRoster.length === 0 ? (
+                    <p className="px-5 py-10 text-sm text-[var(--ink-muted)]">
+                      No staff match the selected filter for today.
+                    </p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-sm">
+                        <thead className="border-b border-[var(--border)] bg-[var(--surface-subtle)] text-xs font-semibold text-[var(--ink-muted)]">
+                          <tr>
+                            <th className="py-2.5 pl-5 pr-3 whitespace-nowrap">Employee</th>
+                            <th className="px-3 py-2.5 whitespace-nowrap">Shift</th>
+                            <th className="px-3 py-2.5 whitespace-nowrap">In / Out</th>
+                            <th className="px-3 py-2.5 text-right whitespace-nowrap">Break</th>
+                            <th className="py-2.5 pl-3 pr-5 whitespace-nowrap">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--border)]">
+                          {filteredRoster.map((r) => (
+                            <tr key={r.employee_id} className="hover:bg-[var(--surface-hover)]">
+                              <td className="py-3 pl-5 pr-3">
+                                <p className="font-semibold text-[var(--ink)]">
+                                  {r.employee_name}
+                                </p>
+                                <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                                  <span className="text-[var(--ink-muted)]">{r.department}</span>
+                                  {r.late_minutes > 0 && (
+                                    <span className="font-semibold text-[var(--warn)]">
+                                      Late {r.late_minutes}m
+                                    </span>
+                                  )}
+                                  {r.undertime_minutes > 0 && (
+                                    <span className="font-semibold text-[var(--danger)]">
+                                      UT {r.undertime_minutes}m
+                                    </span>
+                                  )}
+                                  {r.auto_break && (
+                                    <span className="font-medium text-[var(--info)]">
+                                      Auto {r.break_minutes}m break
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="px-3 py-3 font-mono text-xs text-[var(--ink-muted)] whitespace-nowrap">
+                                {r.shift_label}
+                              </td>
+                              <td className="px-3 py-3 font-mono text-xs text-[var(--ink-secondary)] whitespace-nowrap">
+                                {r.time_in ? (
+                                  <>
+                                    <span>{formatTimePht(r.time_in)}</span>
+                                    <span className="mx-1 text-[var(--ink-muted)]">→</span>
+                                    <span>{formatTimePht(r.time_out)}</span>
+                                  </>
+                                ) : (
+                                  <span className="text-[var(--ink-muted)]">—</span>
+                                )}
+                              </td>
+                              <td className="px-3 py-3 text-right font-mono text-xs text-[var(--ink-muted)] whitespace-nowrap">
+                                {r.break_minutes > 0
+                                  ? r.auto_break
+                                    ? `Auto ${r.break_minutes}m`
+                                    : `${r.break_minutes}m`
+                                  : r.break_out && !r.break_in
+                                    ? 'On break'
+                                    : '—'}
+                              </td>
+                              <td className="py-3 pl-3 pr-5 whitespace-nowrap">
+                                <span
+                                  className={`inline-flex rounded-md border px-2 py-0.5 text-xs font-semibold ${rosterStatusBadge(
+                                    r.status
+                                  )}`}
+                                >
+                                  {r.status}
+                                </span>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
+                {/* RIGHT: Needs Attention Exceptions Feed */}
+                <aside className="hris-panel overflow-hidden">
+                  <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] px-5 py-3.5">
+                    <div className="flex items-center gap-2">
+                      <AlertTriangle
+                        className={`h-4 w-4 ${
+                          exceptions.length > 0 ? 'text-[var(--warn)]' : 'text-[var(--ink-muted)]'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <h2 className="text-sm font-bold text-[var(--ink)]">
+                        Needs Attention ({exceptionsCount})
+                      </h2>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setTab('dtr')}
+                      className="text-xs font-semibold text-[var(--accent)] hover:underline"
+                    >
+                      Review DTR →
+                    </button>
+                  </div>
+
+                  {exceptions.length === 0 ? (
+                    <div className="flex flex-col items-center justify-center px-5 py-10 text-center">
+                      <CheckCircle2
+                        className="h-7 w-7 text-[var(--ok)]"
+                        aria-hidden="true"
+                      />
+                      <p className="mt-2 text-sm font-semibold text-[var(--ink)]">
+                        All clear for this cutoff
+                      </p>
+                      <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                        No late arrivals, undertime, missing punches, or unapproved OT flagged.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="max-h-[460px] divide-y divide-[var(--border)] overflow-y-auto">
+                      {exceptions.map((ex) => {
+                        const badge = exceptionBadge(ex.kind);
+                        return (
+                          <button
+                            key={ex.id}
+                            type="button"
+                            onClick={() => openDtrFor(ex.employee_id, ex.work_date)}
+                            className="flex w-full items-start justify-between gap-3 px-4 py-3 text-left transition hover:bg-[var(--surface-hover)]"
+                          >
+                            <div className="min-w-0">
+                              <p className="truncate text-xs font-bold text-[var(--ink)]">
+                                {ex.employee_name}
+                              </p>
+                              <p className="mt-0.5 text-xs text-[var(--ink-secondary)]">
+                                {ex.detail}
+                              </p>
+                              <p className="mt-0.5 font-mono text-xs text-[var(--ink-muted)]">
+                                {ex.work_date} · {ex.department}
+                              </p>
+                            </div>
+                            <span
+                              className={`shrink-0 rounded-md border px-2 py-0.5 text-xs font-semibold ${badge.cls}`}
+                            >
+                              {badge.label}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </aside>
+              </div>
+            </div>
+          )}
+
+          {tab === 'employees' && <EmployeesTab />}
+          {tab === 'schedules' && <SchedulesTab />}
+          {tab === 'dtr' && (
+            <DtrTab focusTarget={dtrFocus} onFocusConsumed={() => setDtrFocus(null)} />
+          )}
+          {tab === 'payroll' && <PayrollTab />}
+          {tab === 'approvals' && <ApprovalsTab onDecision={refreshDash} />}
+          {tab === 'holidays' && <HolidaysTab />}
+          {tab === 'settings' && <SettingsTab />}
+        </main>
+      </div>
+    </div>
+  );
+}

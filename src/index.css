@@ -1,0 +1,205 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-display: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "DM Sans", system-ui, -apple-system, sans-serif;
+}
+
+:root {
+  color-scheme: light;
+  --canvas: #f7f7f8;
+  --sidebar: #efeff1;
+  --surface: #ffffff;
+  --surface-subtle: #f2f2f4;
+  --surface-hover: #e9e9ec;
+  --border: #dcdce0;
+  --border-strong: #c2c2c8;
+  --ink: #111113;
+  --ink-secondary: #3a3a40;
+  --ink-muted: #57575f;
+  --accent: #a63a1e;
+  --accent-hover: #8d3018;
+  --accent-soft: #faeae5;
+  --accent-ink: #ffffff;
+  --ok: #156644;
+  --ok-soft: #e6f4ed;
+  --ok-border: #b6dfc9;
+  --warn: #8c520a;
+  --warn-soft: #fcf3e3;
+  --warn-border: #ebd19e;
+  --info: #1a5696;
+  --info-soft: #e9f2fc;
+  --info-border: #bdd6f2;
+  --danger: #b42318;
+  --danger-soft: #fdecea;
+  --danger-border: #f3c1bc;
+}
+
+.dark {
+  color-scheme: dark;
+  --canvas: #0e0e0d;
+  --sidebar: #131311;
+  --surface: #171715;
+  --surface-subtle: #201f1c;
+  --surface-hover: #272622;
+  --border: #2c2a26;
+  --border-strong: #3e3b35;
+  --ink: #f3f0e8;
+  --ink-secondary: #cbc6ba;
+  --ink-muted: #989387;
+  --accent: #e06d44;
+  --accent-hover: #ec7d55;
+  --accent-soft: rgba(224, 109, 68, 0.14);
+  --accent-ink: #140b07;
+  --ok: #34d399;
+  --ok-soft: rgba(52, 211, 153, 0.12);
+  --ok-border: rgba(52, 211, 153, 0.28);
+  --warn: #fbbf24;
+  --warn-soft: rgba(251, 191, 36, 0.12);
+  --warn-border: rgba(251, 191, 36, 0.28);
+  --info: #60a5fa;
+  --info-soft: rgba(96, 165, 250, 0.12);
+  --info-border: rgba(96, 165, 250, 0.28);
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.12);
+  --danger-border: rgba(248, 113, 113, 0.28);
+}
+
+@layer base {
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--canvas);
+    color: var(--ink);
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font-family: inherit;
+  }
+
+  ::selection {
+    background-color: var(--accent-soft);
+    color: var(--ink);
+  }
+}
+
+.font-mono {
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Standardized Operate-mode controls */
+.hris-input {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--ink);
+  border-radius: 0.625rem;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+.hris-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.hris-input::placeholder {
+  color: var(--ink-muted);
+}
+
+.hris-panel {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+}
+
+.hris-btn-primary {
+  background-color: var(--accent);
+  color: var(--accent-ink);
+  border-radius: 0.625rem;
+  font-weight: 600;
+  transition: background-color 150ms ease, transform 120ms ease;
+}
+.hris-btn-primary:hover:not(:disabled) {
+  background-color: var(--accent-hover);
+}
+.hris-btn-primary:active:not(:disabled) {
+  transform: scale(0.985);
+}
+.hris-btn-primary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.hris-btn-secondary {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--ink);
+  border-radius: 0.625rem;
+  font-weight: 600;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+.hris-btn-secondary:hover:not(:disabled) {
+  background-color: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+/* Kiosk workspace entrance choreography (GPU-composited) */
+@keyframes kiosk-panel-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(20px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes kiosk-fade-up {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.kiosk-panel-enter {
+  animation: kiosk-panel-enter 380ms cubic-bezier(0.22, 1, 0.36, 1) 60ms both;
+}
+
+.kiosk-fade-up {
+  animation: kiosk-fade-up 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kiosk-panel-enter,
+  .kiosk-fade-up {
+    animation: none;
+  }
+}
+
+/* Clean print styling for Philippine Payslips (always crisp ink on white paper) */
+@media print {
+  :root,
+  .dark {
+    --canvas: #ffffff !important;
+    --surface: #ffffff !important;
+    --surface-subtle: #f6f6f6 !important;
+    --border: #d4d4d4 !important;
+    --ink: #111111 !important;
+    --ink-secondary: #333333 !important;
+    --ink-muted: #555555 !important;
+  }
+  body {
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+}

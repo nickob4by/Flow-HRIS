@@ -1,0 +1,1032 @@
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Download,
+  Image as ImageIcon,
+  Plus,
+  Printer,
+  Settings2,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { apiFetch } from '../../lib/api';
+import { downloadCsv, toPhtDateString } from '../../lib/format';
+import { ConfirmDialog } from '../ConfirmDialog';
+import type { ShiftPreset, ShiftSchedule } from '../../../server/types';
+
+interface ScheduleEmployee {
+  id: number;
+  employee_code: string;
+  full_name: string;
+  department: string;
+  position: string;
+  shift_start: string;
+  shift_end: string;
+}
+
+const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+function getMondayOf(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const dow = dt.getUTCDay(); // 0=Sun..6=Sat
+  const diff = dow === 0 ? -6 : 1 - dow;
+  dt.setUTCDate(dt.getUTCDate() + diff);
+  return dt.toISOString().slice(0, 10);
+}
+
+function addDays(isoDate: string, delta: number): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + delta)).toISOString().slice(0, 10);
+}
+
+function formatShortDate(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
+function formatTime12(hhmm: string): string {
+  if (!hhmm) return '';
+  const [hh, mm] = hhmm.split(':').map(Number);
+  const suffix = hh >= 12 ? 'PM' : 'AM';
+  const h12 = hh % 12 === 0 ? 12 : hh % 12;
+  return mm === 0 ? `${h12}${suffix}` : `${h12}:${String(mm).padStart(2, '0')}${suffix}`;
+}
+
+function cellStyles(color: string, isRest: number): string {
+  if (isRest || color === 'muted') {
+    return 'border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--ink-muted)]';
+  }
+  if (color === 'ok') {
+    return 'border-[var(--ok-border)] bg-[var(--ok-soft)] text-[var(--ok)]';
+  }
+  if (color === 'warn') {
+    return 'border-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--warn)]';
+  }
+  if (color === 'accent') {
+    return 'border-[var(--accent)]/35 bg-[var(--accent-soft)] text-[var(--accent)]';
+  }
+  return 'border-[var(--info-border)] bg-[var(--info-soft)] text-[var(--info)]';
+}
+
+function canvasColors(color: string, isRest: number): { bg: string; border: string; text: string } {
+  if (isRest || color === 'muted') {
+    return { bg: '#f2f2f4', border: '#dcdce0', text: '#57575f' };
+  }
+  if (color === 'ok') {
+    return { bg: '#e6f4ed', border: '#b6dfc9', text: '#156644' };
+  }
+  if (color === 'warn') {
+    return { bg: '#fcf3e3', border: '#ebd19e', text: '#8c520a' };
+  }
+  if (color === 'accent') {
+    return { bg: '#faeae5', border: '#e5b2a2', text: '#a63a1e' };
+  }
+  return { bg: '#e9f2fc', border: '#bdd6f2', text: '#1a5696' };
+}
+
+export function SchedulesTab() {
+  const today = toPhtDateString();
+  const [weekStart, setWeekStart] = useState(() => getMondayOf(today));
+  const [companyName, setCompanyName] = useState('FLOW Lounge & Bar');
+  const [employees, setEmployees] = useState<ScheduleEmployee[]>([]);
+  const [presets, setPresets] = useState<ShiftPreset[]>([]);
+  const [schedules, setSchedules] = useState<ShiftSchedule[]>([]);
+  const [deptFilter, setDeptFilter] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [notice, setNotice] = useState('');
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+
+  // Cell editor modal
+  const [activeCell, setActiveCell] = useState<{
+    emp: ScheduleEmployee;
+    date: string;
+    existing: ShiftSchedule | null;
+  } | null>(null);
+  const [customLabel, setCustomLabel] = useState('Custom Shift');
+  const [customStart, setCustomStart] = useState('09:00');
+  const [customEnd, setCustomEnd] = useState('18:00');
+  const [customColor, setCustomColor] = useState('info');
+
+  // Manage presets modal
+  const [presetsOpen, setPresetsOpen] = useState(false);
+  const [newPresetName, setNewPresetName] = useState('');
+  const [newPresetStart, setNewPresetStart] = useState('10:00');
+  const [newPresetEnd, setNewPresetEnd] = useState('19:00');
+  const [newPresetRest, setNewPresetRest] = useState(false);
+  const [newPresetColor, setNewPresetColor] = useState('info');
+
+  const weekDates = useMemo(
+    () => Array.from({ length: 7 }, (_, i) => addDays(weekStart, i)),
+    [weekStart]
+  );
+  const weekEnd = weekDates[6];
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const data = await apiFetch<{
+        company_name: string;
+        employees: ScheduleEmployee[];
+        presets: ShiftPreset[];
+        schedules: ShiftSchedule[];
+      }>(`/api/admin/schedules?start=${weekStart}&end=${weekEnd}`, { auth: true });
+      setCompanyName(data.company_name);
+      setEmployees(data.employees);
+      setPresets(data.presets);
+      setSchedules(data.schedules);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    load();
+  }, [weekStart]);
+
+  const scheduleMap = useMemo(() => {
+    const map = new Map<string, ShiftSchedule>();
+    for (const s of schedules) {
+      map.set(`${s.employee_id}::${s.work_date}`, s);
+    }
+    return map;
+  }, [schedules]);
+
+  const departments = useMemo(
+    () => Array.from(new Set(employees.map((e) => e.department))).sort(),
+    [employees]
+  );
+
+  const visibleEmployees = useMemo(
+    () => (deptFilter ? employees.filter((e) => e.department === deptFilter) : employees),
+    [employees, deptFilter]
+  );
+
+  const dailyCounts = useMemo(() => {
+    return weekDates.map((date) => {
+      let onDuty = 0;
+      let off = 0;
+      for (const emp of visibleEmployees) {
+        const s = scheduleMap.get(`${emp.id}::${date}`);
+        if (!s) continue;
+        if (s.is_rest_day) off += 1;
+        else onDuty += 1;
+      }
+      return { date, onDuty, off };
+    });
+  }, [weekDates, visibleEmployees, scheduleMap]);
+
+  const openCellEditor = (emp: ScheduleEmployee, date: string) => {
+    const existing = scheduleMap.get(`${emp.id}::${date}`) ?? null;
+    setActiveCell({ emp, date, existing });
+    setCustomLabel(existing && !existing.is_rest_day ? existing.label : 'Custom Shift');
+    setCustomStart(existing?.shift_start || emp.shift_start || '09:00');
+    setCustomEnd(existing?.shift_end || emp.shift_end || '18:00');
+    setCustomColor(existing?.color || 'info');
+  };
+
+  const assignPreset = async (preset: ShiftPreset) => {
+    if (!activeCell) return;
+    await apiFetch('/api/admin/schedules', {
+      method: 'PUT',
+      auth: true,
+      body: JSON.stringify({
+        employee_id: activeCell.emp.id,
+        work_date: activeCell.date,
+        label: preset.name,
+        shift_start: preset.shift_start,
+        shift_end: preset.shift_end,
+        is_rest_day: preset.is_rest_day,
+        color: preset.color,
+      }),
+    });
+    setActiveCell(null);
+    load();
+  };
+
+  const assignCustom = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!activeCell) return;
+    await apiFetch('/api/admin/schedules', {
+      method: 'PUT',
+      auth: true,
+      body: JSON.stringify({
+        employee_id: activeCell.emp.id,
+        work_date: activeCell.date,
+        label: customLabel.trim() || 'Custom',
+        shift_start: customStart,
+        shift_end: customEnd,
+        is_rest_day: 0,
+        color: customColor,
+      }),
+    });
+    setActiveCell(null);
+    load();
+  };
+
+  const clearCell = async () => {
+    if (!activeCell) return;
+    await apiFetch('/api/admin/schedules', {
+      method: 'PUT',
+      auth: true,
+      body: JSON.stringify({
+        employee_id: activeCell.emp.id,
+        work_date: activeCell.date,
+        clear: true,
+      }),
+    });
+    setActiveCell(null);
+    load();
+  };
+
+  const handleCopyPrevWeek = async () => {
+    const prevStart = addDays(weekStart, -7);
+    const res = await apiFetch<{ copied: number }>('/api/admin/schedules/copy-week', {
+      method: 'POST',
+      auth: true,
+      body: JSON.stringify({ source_start: prevStart, target_start: weekStart }),
+    });
+    setNotice(
+      res.copied > 0
+        ? `Copied ${res.copied} shift assignments from previous week.`
+        : 'No shifts found in previous week to copy.'
+    );
+    load();
+  };
+
+  const handleAutofill = async () => {
+    const res = await apiFetch<{ filled: number }>('/api/admin/schedules/autofill', {
+      method: 'POST',
+      auth: true,
+      body: JSON.stringify({ week_start: weekStart }),
+    });
+    setNotice(
+      res.filled > 0
+        ? `Auto-filled ${res.filled} empty cells from employee default shifts (Sun = OFF).`
+        : 'All cells in this week are already scheduled.'
+    );
+    load();
+  };
+
+  const handleClearWeek = () => {
+    setConfirmClearOpen(true);
+  };
+
+  const confirmClearWeek = async () => {
+    setConfirmClearOpen(false);
+    const res = await apiFetch<{ cleared: number }>('/api/admin/schedules/clear-week', {
+      method: 'POST',
+      auth: true,
+      body: JSON.stringify({
+        start: weekStart,
+        end: weekEnd,
+        department: deptFilter || undefined,
+      }),
+    });
+    setNotice(
+      res.cleared > 0
+        ? `Cleared ${res.cleared} shift assignments for this week.`
+        : 'This week is already empty.'
+    );
+    load();
+  };
+
+  const handleAddPreset = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!newPresetName.trim()) return;
+    await apiFetch('/api/admin/shift-presets', {
+      method: 'POST',
+      auth: true,
+      body: JSON.stringify({
+        name: newPresetName.trim(),
+        shift_start: newPresetRest ? '' : newPresetStart,
+        shift_end: newPresetRest ? '' : newPresetEnd,
+        is_rest_day: newPresetRest ? 1 : 0,
+        color: newPresetRest ? 'muted' : newPresetColor,
+      }),
+    });
+    setNewPresetName('');
+    setNewPresetRest(false);
+    load();
+  };
+
+  const handleDeletePreset = async (id: number) => {
+    await apiFetch(`/api/admin/shift-presets/${id}`, { method: 'DELETE', auth: true });
+    load();
+  };
+
+  const handleExportCsv = () => {
+    downloadCsv(
+      `Shift_Schedule_${weekStart}_to_${weekEnd}.csv`,
+      [
+        'Employee',
+        'Department',
+        'Position',
+        ...weekDates.map((d, i) => `${DAY_NAMES[i]} (${d})`),
+      ],
+      visibleEmployees.map((emp) => [
+        emp.full_name,
+        emp.department,
+        emp.position,
+        ...weekDates.map((date) => {
+          const s = scheduleMap.get(`${emp.id}::${date}`);
+          if (!s) return 'Unscheduled';
+          if (s.is_rest_day) return 'REST DAY / OFF';
+          return `${s.label} (${formatTime12(s.shift_start)}-${formatTime12(s.shift_end)})`;
+        }),
+      ])
+    );
+  };
+
+  /** Generate a crisp 2x Retina PNG graphic ready to share in Messenger / Viber / WhatsApp */
+  const handleExportPng = () => {
+    const scale = 2;
+    const empColW = 220;
+    const dayColW = 148;
+    const padX = 32;
+    const padY = 28;
+    const headerH = 82;
+    const colHeadH = 48;
+    const rowH = 62;
+    const footerH = 44;
+
+    const width = padX * 2 + empColW + dayColW * 7;
+    const height =
+      padY * 2 + headerH + colHeadH + Math.max(1, visibleEmployees.length) * rowH + footerH;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width * scale;
+    canvas.height = height * scale;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.scale(scale, scale);
+
+    const drawRoundRect = (
+      x: number,
+      y: number,
+      w: number,
+      h: number,
+      r: number,
+      fill: string,
+      stroke?: string
+    ) => {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.lineTo(x + w - r, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+      ctx.lineTo(x + w, y + h - r);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+      ctx.lineTo(x + r, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+      ctx.lineTo(x, y + r);
+      ctx.quadraticCurveTo(x, y, x + r, y);
+      ctx.closePath();
+      ctx.fillStyle = fill;
+      ctx.fill();
+      if (stroke) {
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+    };
+
+    // Crisp alabaster canvas background
+    ctx.fillStyle = '#f7f7f8';
+    ctx.fillRect(0, 0, width, height);
+
+    // Header
+    ctx.fillStyle = '#a63a1e';
+    ctx.beginPath();
+    ctx.arc(padX + 6, padY + 18, 5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#111113';
+    ctx.font = '700 22px "DM Sans", system-ui, sans-serif';
+    ctx.fillText(`${companyName} — Weekly Shift Schedule`, padX + 20, padY + 25);
+
+    ctx.fillStyle = '#57575f';
+    ctx.font = '500 13px "DM Sans", system-ui, sans-serif';
+    const deptSuffix = deptFilter ? ` · Department: ${deptFilter}` : ' · All Departments';
+    ctx.fillText(
+      `Week of ${formatShortDate(weekStart)} – ${formatShortDate(weekEnd)}, ${weekStart.slice(0, 4)}${deptSuffix}`,
+      padX + 20,
+      padY + 48
+    );
+
+    const tableX = padX;
+    const tableY = padY + headerH;
+    const tableW = empColW + dayColW * 7;
+    const tableH = colHeadH + Math.max(1, visibleEmployees.length) * rowH + footerH;
+
+    drawRoundRect(tableX, tableY, tableW, tableH, 12, '#ffffff', '#dcdce0');
+
+    // Column headers background
+    drawRoundRect(tableX + 1, tableY + 1, tableW - 2, colHeadH - 1, 11, '#efeff1');
+    ctx.fillStyle = '#57575f';
+    ctx.font = '700 12px "DM Sans", system-ui, sans-serif';
+    ctx.fillText('EMPLOYEE', tableX + 16, tableY + 29);
+
+    weekDates.forEach((d, idx) => {
+      const cx = tableX + empColW + idx * dayColW;
+      ctx.strokeStyle = '#dcdce0';
+      ctx.beginPath();
+      ctx.moveTo(cx, tableY);
+      ctx.lineTo(cx, tableY + tableH);
+      ctx.stroke();
+
+      ctx.fillStyle = '#111113';
+      ctx.font = '700 13px "DM Sans", system-ui, sans-serif';
+      ctx.fillText(DAY_NAMES[idx], cx + 14, tableY + 22);
+
+      ctx.fillStyle = '#57575f';
+      ctx.font = '500 11px "DM Sans", system-ui, sans-serif';
+      ctx.fillText(formatShortDate(d), cx + 14, tableY + 38);
+    });
+
+    // Employee rows
+    visibleEmployees.forEach((emp, rowIdx) => {
+      const ry = tableY + colHeadH + rowIdx * rowH;
+      ctx.strokeStyle = '#ececef';
+      ctx.beginPath();
+      ctx.moveTo(tableX, ry);
+      ctx.lineTo(tableX + tableW, ry);
+      ctx.stroke();
+
+      ctx.fillStyle = '#111113';
+      ctx.font = '700 13px "DM Sans", system-ui, sans-serif';
+      ctx.fillText(emp.full_name, tableX + 16, ry + 26, empColW - 24);
+
+      ctx.fillStyle = '#57575f';
+      ctx.font = '500 11px "DM Sans", system-ui, sans-serif';
+      ctx.fillText(`${emp.department} · ${emp.position}`, tableX + 16, ry + 44, empColW - 24);
+
+      weekDates.forEach((date, colIdx) => {
+        const cx = tableX + empColW + colIdx * dayColW;
+        const s = scheduleMap.get(`${emp.id}::${date}`);
+        if (!s) {
+          ctx.fillStyle = '#9ca3af';
+          ctx.font = '500 11px "DM Sans", system-ui, sans-serif';
+          ctx.fillText('—', cx + 16, ry + 35);
+          return;
+        }
+        const pal = canvasColors(s.color, s.is_rest_day);
+        drawRoundRect(cx + 8, ry + 10, dayColW - 16, rowH - 20, 8, pal.bg, pal.border);
+
+        ctx.fillStyle = pal.text;
+        ctx.font = '700 12px "DM Sans", system-ui, sans-serif';
+        ctx.fillText(
+          s.is_rest_day ? 'REST DAY' : s.label,
+          cx + 16,
+          s.is_rest_day ? ry + 35 : ry + 27,
+          dayColW - 32
+        );
+
+        if (!s.is_rest_day) {
+          ctx.font = '500 11px "DM Sans", system-ui, sans-serif';
+          ctx.fillText(
+            `${formatTime12(s.shift_start)}–${formatTime12(s.shift_end)}`,
+            cx + 16,
+            ry + 43,
+            dayColW - 32
+          );
+        }
+      });
+    });
+
+    // Footer daily headcount row
+    const fy = tableY + colHeadH + Math.max(1, visibleEmployees.length) * rowH;
+    ctx.strokeStyle = '#dcdce0';
+    ctx.beginPath();
+    ctx.moveTo(tableX, fy);
+    ctx.lineTo(tableX + tableW, fy);
+    ctx.stroke();
+
+    ctx.fillStyle = '#57575f';
+    ctx.font = '700 11px "DM Sans", system-ui, sans-serif';
+    ctx.fillText('DAILY HEADCOUNT', tableX + 16, fy + 26);
+
+    dailyCounts.forEach((dc, idx) => {
+      const cx = tableX + empColW + idx * dayColW;
+      ctx.fillStyle = '#156644';
+      ctx.font = '700 11px "DM Sans", system-ui, sans-serif';
+      ctx.fillText(`${dc.onDuty} On Duty`, cx + 14, fy + 26);
+      if (dc.off > 0) {
+        ctx.fillStyle = '#57575f';
+        ctx.font = '500 11px "DM Sans", system-ui, sans-serif';
+        ctx.fillText(`· ${dc.off} OFF`, cx + 82, fy + 26);
+      }
+    });
+
+    const link = document.createElement('a');
+    link.download = `Shift_Schedule_${weekStart}_to_${weekEnd}.png`;
+    link.href = canvas.toDataURL('image/png');
+    link.click();
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Header + Export Actions */}
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-bold tracking-tight text-[var(--ink)]">
+            Weekly Shift Schedule
+          </h2>
+          <p className="text-sm text-[var(--ink-muted)]">
+            {formatShortDate(weekStart)} – {formatShortDate(weekEnd)}, {weekStart.slice(0, 4)} · Connected to Kiosk, DTR Late Computation &amp; DOLE Rest Day Pay (130%)
+          </p>
+        </div>
+
+        <div className="no-print flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleExportPng}
+            className="hris-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs"
+          >
+            <ImageIcon className="h-4 w-4" aria-hidden="true" />
+            Export PNG (Group Chat)
+          </button>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="hris-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs"
+          >
+            <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+            Print / PDF
+          </button>
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="hris-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            CSV
+          </button>
+        </div>
+      </div>
+
+      {/* Manager Toolkit Bar */}
+      <div className="no-print hris-panel flex flex-wrap items-center justify-between gap-3 p-3.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setWeekStart(addDays(weekStart, -7))}
+            aria-label="Previous week"
+            className="hris-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 text-xs"
+          >
+            <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+            Prev
+          </button>
+          <button
+            type="button"
+            onClick={() => setWeekStart(getMondayOf(today))}
+            className="hris-btn-secondary px-3 py-1.5 text-xs"
+          >
+            This Week
+          </button>
+          <button
+            type="button"
+            onClick={() => setWeekStart(addDays(weekStart, 7))}
+            aria-label="Next week"
+            className="hris-btn-secondary inline-flex items-center gap-1 px-2.5 py-1.5 text-xs"
+          >
+            Next
+            <ChevronRight className="h-4 w-4" aria-hidden="true" />
+          </button>
+
+          <select
+            value={deptFilter}
+            onChange={(e) => setDeptFilter(e.target.value)}
+            aria-label="Filter schedule by department"
+            className="hris-input px-3 py-1.5 text-xs"
+          >
+            <option value="">All Departments</option>
+            {departments.map((d) => (
+              <option key={d} value={d}>
+                {d}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleCopyPrevWeek}
+            className="hris-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+          >
+            <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+            Copy Previous Week
+          </button>
+          <button
+            type="button"
+            onClick={handleAutofill}
+            className="hris-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+            Auto-Fill Defaults
+          </button>
+          <button
+            type="button"
+            onClick={handleClearWeek}
+            className="inline-flex items-center gap-1.5 rounded-[0.625rem] border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--danger)] transition hover:brightness-95"
+          >
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+            Clear All
+          </button>
+          <button
+            type="button"
+            onClick={() => setPresetsOpen(true)}
+            className="hris-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+          >
+            <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
+            Shift Presets
+          </button>
+        </div>
+      </div>
+
+      {notice && (
+        <div className="no-print flex items-center justify-between rounded-lg border border-[var(--info-border)] bg-[var(--info-soft)] px-4 py-2.5 text-xs font-medium text-[var(--info)]">
+          <span>{notice}</span>
+          <button type="button" onClick={() => setNotice('')} aria-label="Dismiss notice">
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      {/* Mon–Sun Weekly Grid */}
+      <div className="hris-panel overflow-x-auto">
+        <table className="w-full border-collapse text-left text-xs">
+          <thead className="border-b border-[var(--border)] bg-[var(--surface-subtle)]">
+            <tr>
+              <th className="sticky left-0 z-10 min-w-[180px] bg-[var(--surface-subtle)] px-4 py-3 font-semibold text-[var(--ink-muted)]">
+                Employee ({visibleEmployees.length})
+              </th>
+              {weekDates.map((date, idx) => {
+                const isToday = date === today;
+                return (
+                  <th
+                    key={date}
+                    className={`min-w-[122px] border-l border-[var(--border)] px-3 py-2.5 ${
+                      isToday ? 'bg-[var(--accent-soft)]' : ''
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span
+                        className={`font-bold ${
+                          isToday ? 'text-[var(--accent)]' : 'text-[var(--ink)]'
+                        }`}
+                      >
+                        {DAY_NAMES[idx]}
+                      </span>
+                      {isToday && (
+                        <span className="rounded bg-[var(--accent)] px-1.5 py-0.5 text-[10px] font-bold uppercase text-[var(--accent-ink)]">
+                          Today
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-0.5 font-mono text-[11px] font-normal text-[var(--ink-muted)]">
+                      {formatShortDate(date)}
+                    </p>
+                  </th>
+                );
+              })}
+            </tr>
+          </thead>
+
+          <tbody className="divide-y divide-[var(--border)]">
+            {loading ? (
+              <tr>
+                <td colSpan={8} className="px-4 py-10 text-center text-sm text-[var(--ink-muted)]">
+                  Loading weekly schedule...
+                </td>
+              </tr>
+            ) : (
+              visibleEmployees.map((emp) => (
+                <tr key={emp.id} className="hover:bg-[var(--surface-hover)]/40">
+                  <td className="sticky left-0 z-10 bg-[var(--surface)] px-4 py-3 border-r border-[var(--border)]">
+                    <p className="font-semibold text-sm text-[var(--ink)] whitespace-nowrap">
+                      {emp.full_name}
+                    </p>
+                    <p className="text-[11px] text-[var(--ink-muted)] whitespace-nowrap">
+                      {emp.department} · {emp.position}
+                    </p>
+                  </td>
+                  {weekDates.map((date) => {
+                    const sched = scheduleMap.get(`${emp.id}::${date}`);
+                    return (
+                      <td
+                        key={date}
+                        className="border-l border-[var(--border)] p-1.5 align-middle"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => openCellEditor(emp, date)}
+                          className={`w-full rounded-lg border px-2.5 py-2 text-left transition hover:brightness-95 ${
+                            sched
+                              ? cellStyles(sched.color, sched.is_rest_day)
+                              : 'border-dashed border-[var(--border)] bg-transparent text-[var(--ink-muted)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-subtle)]'
+                          }`}
+                        >
+                          {sched ? (
+                            <>
+                              <p className="font-semibold truncate">
+                                {sched.is_rest_day ? 'Rest Day / OFF' : sched.label}
+                              </p>
+                              {!sched.is_rest_day && (
+                                <p className="mt-0.5 font-mono text-[11px] opacity-85">
+                                  {formatTime12(sched.shift_start)}–{formatTime12(sched.shift_end)}
+                                </p>
+                              )}
+                            </>
+                          ) : (
+                            <span className="block py-1 text-center text-[11px] opacity-70">
+                              + Assign
+                            </span>
+                          )}
+                        </button>
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))
+            )}
+          </tbody>
+
+          {/* Daily Headcount Footer */}
+          <tfoot className="border-t border-[var(--border)] bg-[var(--surface-subtle)]">
+            <tr>
+              <td className="sticky left-0 z-10 bg-[var(--surface-subtle)] px-4 py-2.5 font-bold text-[var(--ink-secondary)]">
+                Daily Headcount
+              </td>
+              {dailyCounts.map((dc) => (
+                <td key={dc.date} className="border-l border-[var(--border)] px-3 py-2.5 font-mono">
+                  <span className="font-semibold text-[var(--ok)]">{dc.onDuty} In</span>
+                  {dc.off > 0 && (
+                    <span className="ml-2 text-[var(--ink-muted)]">· {dc.off} OFF</span>
+                  )}
+                </td>
+              ))}
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+
+      {/* Cell Shift Assignment Modal */}
+      {activeCell && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="assign-shift-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+        >
+          <div className="hris-panel w-full max-w-md p-6 shadow-2xl space-y-5">
+            <div className="flex items-start justify-between border-b border-[var(--border)] pb-3">
+              <div>
+                <h3 id="assign-shift-title" className="text-base font-bold text-[var(--ink)]">
+                  Assign Shift
+                </h3>
+                <p className="text-xs text-[var(--ink-muted)]">
+                  {activeCell.emp.full_name} ·{' '}
+                  <span className="font-mono">{activeCell.date}</span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveCell(null)}
+                aria-label="Close shift modal"
+                className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)]"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div>
+              <p className="text-xs font-semibold text-[var(--ink-secondary)] mb-2">
+                Quick Presets (1-click assign)
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                {presets.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => assignPreset(p)}
+                    className={`rounded-lg border px-3 py-2.5 text-left text-xs transition hover:brightness-95 ${cellStyles(
+                      p.color,
+                      p.is_rest_day
+                    )}`}
+                  >
+                    <p className="font-bold">{p.name}</p>
+                    <p className="mt-0.5 font-mono text-[11px] opacity-85">
+                      {p.is_rest_day
+                        ? 'Rest Day (DOLE 130% if worked)'
+                        : `${formatTime12(p.shift_start)}–${formatTime12(p.shift_end)}`}
+                    </p>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <form
+              onSubmit={assignCustom}
+              className="space-y-3 border-t border-[var(--border)] pt-4"
+            >
+              <p className="text-xs font-semibold text-[var(--ink-secondary)]">
+                Or Set Custom Time
+              </p>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="col-span-2">
+                  <label className="block text-xs text-[var(--ink-muted)]">Label</label>
+                  <input
+                    value={customLabel}
+                    onChange={(e) => setCustomLabel(e.target.value)}
+                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-[var(--ink-muted)]">Start</label>
+                  <input
+                    type="time"
+                    value={customStart}
+                    onChange={(e) => setCustomStart(e.target.value)}
+                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-[var(--ink-muted)]">End</label>
+                  <input
+                    type="time"
+                    value={customEnd}
+                    onChange={(e) => setCustomEnd(e.target.value)}
+                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between pt-2">
+                {activeCell.existing ? (
+                  <button
+                    type="button"
+                    onClick={clearCell}
+                    className="text-xs font-semibold text-[var(--danger)] hover:underline"
+                  >
+                    Clear Cell
+                  </button>
+                ) : (
+                  <span />
+                )}
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveCell(null)}
+                    className="hris-btn-secondary px-3.5 py-2 text-xs"
+                  >
+                    Cancel
+                  </button>
+                  <button type="submit" className="hris-btn-primary px-4 py-2 text-xs">
+                    Save Custom Shift
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Manage Shift Presets Modal */}
+      {presetsOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="presets-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+        >
+          <div className="hris-panel max-h-[88vh] w-full max-w-lg overflow-y-auto p-6 shadow-2xl space-y-5">
+            <div className="flex items-center justify-between border-b border-[var(--border)] pb-3">
+              <h3 id="presets-modal-title" className="text-base font-bold text-[var(--ink)]">
+                Manage Shift Presets
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPresetsOpen(false)}
+                aria-label="Close presets modal"
+                className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)]"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="divide-y divide-[var(--border)] rounded-lg border border-[var(--border)]">
+              {presets.map((p) => (
+                <div key={p.id} className="flex items-center justify-between px-3.5 py-2.5 text-sm">
+                  <div>
+                    <p className="font-semibold text-[var(--ink)]">{p.name}</p>
+                    <p className="font-mono text-xs text-[var(--ink-muted)]">
+                      {p.is_rest_day ? 'Rest Day / OFF' : `${p.shift_start} – ${p.shift_end}`}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleDeletePreset(p.id)}
+                    aria-label={`Delete ${p.name}`}
+                    className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+                  >
+                    <Trash2 className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <form onSubmit={handleAddPreset} className="space-y-3 border-t border-[var(--border)] pt-4">
+              <p className="text-xs font-semibold text-[var(--ink-secondary)]">Add New Preset</p>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="col-span-2">
+                  <input
+                    required
+                    value={newPresetName}
+                    onChange={(e) => setNewPresetName(e.target.value)}
+                    placeholder="Preset name (e.g. Graveyard, Split Shift)"
+                    className="hris-input w-full px-3 py-2 text-sm"
+                  />
+                </div>
+                {!newPresetRest && (
+                  <>
+                    <div>
+                      <label className="block text-xs text-[var(--ink-muted)]">Start</label>
+                      <input
+                        type="time"
+                        value={newPresetStart}
+                        onChange={(e) => setNewPresetStart(e.target.value)}
+                        className="hris-input mt-1 w-full px-3 py-2 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-[var(--ink-muted)]">End</label>
+                      <input
+                        type="time"
+                        value={newPresetEnd}
+                        onChange={(e) => setNewPresetEnd(e.target.value)}
+                        className="hris-input mt-1 w-full px-3 py-2 text-sm"
+                      />
+                    </div>
+                  </>
+                )}
+                <div>
+                  <label className="block text-xs text-[var(--ink-muted)]">Color Tag</label>
+                  <select
+                    value={newPresetColor}
+                    onChange={(e) => setNewPresetColor(e.target.value)}
+                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
+                  >
+                    <option value="ok">Green (Opening)</option>
+                    <option value="info">Blue (Mid)</option>
+                    <option value="accent">Terracotta (Closing)</option>
+                    <option value="warn">Amber (Prep/Peak)</option>
+                    <option value="muted">Neutral (OFF)</option>
+                  </select>
+                </div>
+                <label className="flex items-center gap-2 self-end pb-2 text-xs font-medium text-[var(--ink-secondary)]">
+                  <input
+                    type="checkbox"
+                    checked={newPresetRest}
+                    onChange={(e) => setNewPresetRest(e.target.checked)}
+                    className="h-4 w-4 rounded accent-[var(--accent)]"
+                  />
+                  Mark as Rest Day
+                </label>
+              </div>
+              <button
+                type="submit"
+                className="hris-btn-primary inline-flex w-full items-center justify-center gap-1.5 py-2 text-sm"
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                Add Preset
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={confirmClearOpen}
+        variant="danger"
+        title="Clear Weekly Schedule?"
+        message={`Clear ${
+          deptFilter
+            ? `${deptFilter} department shifts`
+            : 'ALL employee shifts'
+        } for ${formatShortDate(weekStart)} – ${formatShortDate(weekEnd)}? This cannot be undone.`}
+        confirmLabel="Clear Shifts"
+        onConfirm={confirmClearWeek}
+        onCancel={() => setConfirmClearOpen(false)}
+      />
+    </div>
+  );
+}

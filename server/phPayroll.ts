@@ -1,0 +1,475 @@
+import type {
+  AttendanceLog,
+  CompanySettings,
+  Employee,
+  Holiday,
+  OvertimeRequest,
+  PayFrequency,
+  ShiftSchedule,
+} from './types.ts';
+
+const PHT_OFFSET_MS = 8 * 60 * 60 * 1000;
+
+/** Format a Date in Asia/Manila (UTC+8) as YYYY-MM-DD */
+export function toPhtDate(date: Date = new Date()): string {
+  const shifted = new Date(date.getTime() + PHT_OFFSET_MS);
+  return shifted.toISOString().slice(0, 10);
+}
+
+/** Parse a YYYY-MM-DD + HH:MM in Asia/Manila (UTC+8) into an epoch ms timestamp */
+function parsePhtDateTime(dateStr: string, hhmm: string): number {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const [hh, mm] = hhmm.split(':').map(Number);
+  return Date.UTC(y, m - 1, d, hh - 8, mm, 0, 0);
+}
+
+/** Compute overlap in minutes between [aStart, aEnd] and [bStart, bEnd] */
+function overlapMinutes(aStart: number, aEnd: number, bStart: number, bEnd: number): number {
+  const start = Math.max(aStart, bStart);
+  const end = Math.min(aEnd, bEnd);
+  return Math.max(0, (end - start) / 60000);
+}
+
+/**
+ * Compute DOLE Night Shift Differential hours (10:00 PM – 6:00 AM PHT)
+ * across a work interval, subtracting any break that falls inside the night window.
+ */
+function computeNightDiffHours(
+  workDate: string,
+  startMs: number,
+  endMs: number,
+  breakOutMs: number | null,
+  breakInMs: number | null
+): number {
+  if (endMs <= startMs) return 0;
+
+  // Check night windows around workDate: (workDate-1 22:00..workDate 06:00) and (workDate 22:00..workDate+1 06:00)
+  const dayStartUtc = parsePhtDateTime(workDate, '00:00');
+  const prevNightStart = dayStartUtc - 2 * 3600 * 1000; // prev day 22:00 PHT
+  const prevNightEnd = dayStartUtc + 6 * 3600 * 1000; // workDate 06:00 PHT
+  const curNightStart = dayStartUtc + 22 * 3600 * 1000; // workDate 22:00 PHT
+  const curNightEnd = dayStartUtc + 30 * 3600 * 1000; // next day 06:00 PHT
+
+  let ndMins =
+    overlapMinutes(startMs, endMs, prevNightStart, prevNightEnd) +
+    overlapMinutes(startMs, endMs, curNightStart, curNightEnd);
+
+  if (breakOutMs && breakInMs && breakInMs > breakOutMs) {
+    const breakNdMins =
+      overlapMinutes(breakOutMs, breakInMs, prevNightStart, prevNightEnd) +
+      overlapMinutes(breakOutMs, breakInMs, curNightStart, curNightEnd);
+    ndMins = Math.max(0, ndMins - breakNdMins);
+  }
+
+  return round2(ndMins / 60);
+}
+
+export interface ComputedAttendance {
+  break_minutes: number;
+  regular_hours: number;
+  overtime_hours: number;
+  night_diff_hours: number;
+  late_minutes: number;
+  undertime_minutes: number;
+  status: string;
+}
+
+export function computeAttendanceMetrics(
+  workDate: string,
+  timeInIso: string | null,
+  breakOutIso: string | null,
+  breakInIso: string | null,
+  timeOutIso: string | null,
+  employee: Pick<Employee, 'shift_start' | 'shift_end'>,
+  settings: Pick<
+    CompanySettings,
+    'standard_hours_per_day' | 'late_grace_minutes' | 'allowed_break_minutes'
+  > & { auto_deduct_break?: number }
+): ComputedAttendance {
+  if (!timeInIso) {
+    return {
+      break_minutes: 0,
+      regular_hours: 0,
+      overtime_hours: 0,
+      night_diff_hours: 0,
+      late_minutes: 0,
+      undertime_minutes: 0,
+      status: 'Absent',
+    };
+  }
+
+  const timeInMs = Date.parse(timeInIso);
+  const breakOutMs = breakOutIso ? Date.parse(breakOutIso) : null;
+  const breakInMs = breakInIso ? Date.parse(breakInIso) : null;
+  const timeOutMs = timeOutIso ? Date.parse(timeOutIso) : null;
+
+  // Shift scheduled start/end (supports overnight shifts where shift_end < shift_start)
+  const schedStartMs = parsePhtDateTime(workDate, employee.shift_start || '09:00');
+  let schedEndMs = parsePhtDateTime(workDate, employee.shift_end || '18:00');
+  if (schedEndMs <= schedStartMs) {
+    schedEndMs += 24 * 3600 * 1000;
+  }
+
+  const rawLateMins = Math.max(0, Math.round((timeInMs - schedStartMs) / 60000));
+  const lateMinutes = rawLateMins > settings.late_grace_minutes ? rawLateMins : 0;
+
+  let breakMinutes = 0;
+  if (breakOutMs && breakInMs && breakInMs > breakOutMs) {
+    breakMinutes = Math.round((breakInMs - breakOutMs) / 60000);
+  }
+
+  if (!timeOutMs) {
+    const status = breakOutMs && !breakInMs ? 'On Break' : 'Clocked In';
+    return {
+      break_minutes: breakMinutes,
+      regular_hours: 0,
+      overtime_hours: 0,
+      night_diff_hours: 0,
+      late_minutes: lateMinutes,
+      undertime_minutes: 0,
+      status,
+    };
+  }
+
+  const grossMins = Math.max(0, Math.round((timeOutMs - timeInMs) / 60000));
+  // Auto-deduct unpaid meal break if enabled and employee worked >= 5 hours without punching a break
+  if (
+    settings.auto_deduct_break &&
+    breakMinutes === 0 &&
+    grossMins >= 300 &&
+    settings.allowed_break_minutes > 0
+  ) {
+    breakMinutes = settings.allowed_break_minutes;
+  }
+  const netWorkMins = Math.max(0, grossMins - breakMinutes);
+  const stdMins = Math.round(settings.standard_hours_per_day * 60);
+
+  const regularHours = round2(Math.min(netWorkMins, stdMins) / 60);
+  // Only full completed overtime hours are counted (e.g. 55m = 0h, 1h 45m = 1h)
+  const overtimeHours = Math.floor(Math.max(0, netWorkMins - stdMins) / 60);
+  const undertimeMinutes =
+    timeOutMs < schedEndMs && netWorkMins < stdMins
+      ? Math.max(0, stdMins - netWorkMins - lateMinutes)
+      : 0;
+
+  const nightDiffHours = computeNightDiffHours(
+    workDate,
+    timeInMs,
+    timeOutMs,
+    breakOutMs,
+    breakInMs
+  );
+
+  const status = lateMinutes > 0 ? 'Late' : 'Present';
+
+  return {
+    break_minutes: breakMinutes,
+    regular_hours: regularHours,
+    overtime_hours: overtimeHours,
+    night_diff_hours: nightDiffHours,
+    late_minutes: lateMinutes,
+    undertime_minutes: undertimeMinutes,
+    status,
+  };
+}
+
+/**
+ * 2025 Philippine SSS Contribution (15% total = 5% EE / 10% ER)
+ * Official Monthly Salary Credit (MSC) brackets: ₱5,000 minimum up to ₱35,000 maximum
+ * in ₱500 steps with bracket boundaries at X,250 (e.g. ₱5,250 -> ₱5,500 MSC, ₱34,750+ -> ₱35,000 MSC).
+ */
+export function computeMonthlySSS(monthlySalary: number): { ee: number; er: number } {
+  if (monthlySalary <= 0) return { ee: 0, er: 0 };
+  const clamped = Math.min(
+    35000,
+    Math.max(5000, Math.floor((monthlySalary + 250) / 500) * 500)
+  );
+  return {
+    ee: round2(clamped * 0.05),
+    er: round2(clamped * 0.1),
+  };
+}
+
+/**
+ * 2025 Philippine PhilHealth Contribution (5% total = 2.5% EE / 2.5% ER)
+ * Floor: ₱10,000, Ceiling: ₱100,000.
+ */
+export function computeMonthlyPhilHealth(monthlySalary: number): { ee: number; er: number } {
+  if (monthlySalary <= 0) return { ee: 0, er: 0 };
+  const base = Math.min(100000, Math.max(10000, monthlySalary));
+  return {
+    ee: round2(base * 0.025),
+    er: round2(base * 0.025),
+  };
+}
+
+/**
+ * 2025 Philippine Pag-IBIG (HDMF) Contribution
+ * 2% EE / 2% ER capped at ₱10,000 MFS = max ₱200 EE / ₱200 ER per month.
+ */
+export function computeMonthlyPagIbig(monthlySalary: number): { ee: number; er: number } {
+  if (monthlySalary <= 0) return { ee: 0, er: 0 };
+  const base = Math.min(10000, monthlySalary);
+  const rate = monthlySalary <= 1500 ? 0.01 : 0.02;
+  return {
+    ee: round2(base * rate),
+    er: round2(base * 0.02),
+  };
+}
+
+/**
+ * Philippine BIR TRAIN Law Withholding Tax (effective 2023–present)
+ * Computes tax from annualized taxable income and divides by periods/year.
+ */
+export function computeWithholdingTax(
+  periodTaxableIncome: number,
+  frequency: PayFrequency
+): number {
+  if (periodTaxableIncome <= 0) return 0;
+  const periodsPerYear = frequency === 'weekly' ? 52 : frequency === 'monthly' ? 12 : 24;
+  const annual = periodTaxableIncome * periodsPerYear;
+
+  let annualTax = 0;
+  if (annual <= 250000) {
+    annualTax = 0;
+  } else if (annual <= 400000) {
+    annualTax = (annual - 250000) * 0.15;
+  } else if (annual <= 800000) {
+    annualTax = 22500 + (annual - 400000) * 0.2;
+  } else if (annual <= 2000000) {
+    annualTax = 102500 + (annual - 800000) * 0.25;
+  } else if (annual <= 8000000) {
+    annualTax = 402500 + (annual - 2000000) * 0.3;
+  } else {
+    annualTax = 2202500 + (annual - 8000000) * 0.35;
+  }
+
+  return round2(annualTax / periodsPerYear);
+}
+
+export interface ComputedPayrollLine {
+  employee_id: number;
+  employee_name: string;
+  employee_code: string;
+  department: string;
+  position: string;
+  pay_basis: Employee['pay_basis'];
+  base_rate: number;
+  days_worked: number;
+  regular_hours: number;
+  overtime_hours: number;
+  night_diff_hours: number;
+  late_minutes: number;
+  undertime_minutes: number;
+  basic_pay: number;
+  overtime_pay: number;
+  night_diff_pay: number;
+  holiday_pay: number;
+  allowance_pay: number;
+  late_undertime_deduction: number;
+  gross_pay: number;
+  sss_ee: number;
+  sss_er: number;
+  philhealth_ee: number;
+  philhealth_er: number;
+  pagibig_ee: number;
+  pagibig_er: number;
+  withholding_tax: number;
+  total_deductions: number;
+  net_pay: number;
+  thirteenth_month_accrual: number;
+}
+
+export function computeEmployeePayroll(
+  employee: Employee,
+  logs: AttendanceLog[],
+  holidays: Holiday[],
+  settings: CompanySettings,
+  schedules: ShiftSchedule[] = [],
+  approvedOvertime: OvertimeRequest[] = []
+): ComputedPayrollLine {
+  const holidayByDate = new Map<string, Holiday>();
+  for (const h of holidays) {
+    holidayByDate.set(h.holiday_date, h);
+  }
+  const scheduleByDate = new Map<string, ShiftSchedule>();
+  for (const s of schedules) {
+    scheduleByDate.set(s.work_date, s);
+  }
+  const approvedOtByDate = new Map<string, number>();
+  for (const ot of approvedOvertime) {
+    if (ot.status === 'approved') {
+      approvedOtByDate.set(ot.work_date, (approvedOtByDate.get(ot.work_date) ?? 0) + ot.hours);
+    }
+  }
+
+  const stdHours = settings.standard_hours_per_day || 8;
+  const workDaysPerMonth = settings.working_days_per_month || 22;
+
+  // Derive daily & hourly rates
+  const dailyRate =
+    employee.pay_basis === 'daily'
+      ? employee.base_rate
+      : employee.base_rate / workDaysPerMonth;
+  const hourlyRate = dailyRate / stdHours;
+  const minuteRate = hourlyRate / 60;
+  const estimatedMonthlyBasic =
+    employee.pay_basis === 'monthly'
+      ? employee.base_rate
+      : employee.base_rate * workDaysPerMonth;
+
+  let daysWorked = 0;
+  let regularHours = 0;
+  let overtimeHours = 0;
+  let nightDiffHours = 0;
+  let lateMinutes = 0;
+  let undertimeMinutes = 0;
+  let holidayPay = 0;
+
+  for (const log of logs) {
+    if (!log.time_in || !log.time_out) continue;
+    daysWorked += 1;
+    regularHours += log.regular_hours;
+    const paidOtForDay = settings.require_approved_ot
+      ? Math.min(log.overtime_hours, approvedOtByDate.get(log.work_date) ?? 0)
+      : log.overtime_hours;
+    overtimeHours += round2(paidOtForDay);
+    nightDiffHours += log.night_diff_hours;
+    lateMinutes += log.late_minutes;
+    undertimeMinutes += log.undertime_minutes;
+
+    const holiday = holidayByDate.get(log.work_date);
+    const sched = scheduleByDate.get(log.work_date);
+    const isRestDay = Boolean(sched && sched.is_rest_day);
+    if (holiday && isRestDay) {
+      // DOLE Labor Code stacked premiums for Holiday falling on a Rest Day:
+      // Regular Holiday + Rest Day = 260% total (+160% premium)
+      // Special Non-Working Holiday + Rest Day = 150% total (+50% premium)
+      const stackedPremium =
+        holiday.holiday_type === 'regular'
+          ? Math.max(0, settings.regular_holiday_multiplier * 1.3 - 1)
+          : Math.max(0, settings.special_holiday_multiplier + 0.2 - 1);
+      holidayPay += log.regular_hours * hourlyRate * stackedPremium;
+    } else if (holiday) {
+      // Additional premium on top of base 100% regular pay
+      const premiumFactor =
+        holiday.holiday_type === 'regular'
+          ? Math.max(0, settings.regular_holiday_multiplier - 1)
+          : Math.max(0, settings.special_holiday_multiplier - 1);
+      holidayPay += log.regular_hours * hourlyRate * premiumFactor;
+    } else if (isRestDay) {
+      // DOLE Labor Code: +30% premium (130% total) for working on a scheduled Rest Day
+      holidayPay += log.regular_hours * hourlyRate * 0.3;
+    }
+  }
+
+  // Period divisor for monthly-rated base pay & statutory contributions
+  const periodDivisor =
+    settings.pay_frequency === 'weekly'
+      ? 4
+      : settings.pay_frequency === 'monthly'
+        ? 1
+        : 2;
+
+  // Do not pay base salary or cutoff allowance if an employee had zero completed workdays in the cutoff
+  const basicPay =
+    daysWorked === 0
+      ? 0
+      : employee.pay_basis === 'daily'
+        ? round2(regularHours * hourlyRate)
+        : round2(employee.base_rate / periodDivisor);
+
+  const overtimePay = round2(overtimeHours * hourlyRate * settings.overtime_multiplier);
+  const nightDiffPay = round2(nightDiffHours * hourlyRate * settings.night_diff_rate);
+  const roundedHolidayPay = round2(holidayPay);
+  const allowancePay = daysWorked === 0 ? 0 : round2(employee.allowance_per_cutoff);
+
+  // For monthly-rated staff, deduct late/undertime minutes; for daily-rated, hours worked already reflect actual time
+  const lateUndertimeDeduction =
+    employee.pay_basis === 'monthly' && daysWorked > 0
+      ? round2((lateMinutes + undertimeMinutes) * minuteRate)
+      : 0;
+
+  const grossPay = round2(
+    Math.max(
+      0,
+      basicPay +
+        overtimePay +
+        nightDiffPay +
+        roundedHolidayPay +
+        allowancePay -
+        lateUndertimeDeduction
+    )
+  );
+
+  // Statutory deductions prorated per cutoff (skip when grossPay is 0)
+  const hasEarnings = grossPay > 0;
+  const sss =
+    hasEarnings && settings.deduct_sss
+      ? computeMonthlySSS(estimatedMonthlyBasic)
+      : { ee: 0, er: 0 };
+  const philhealth =
+    hasEarnings && settings.deduct_philhealth
+      ? computeMonthlyPhilHealth(estimatedMonthlyBasic)
+      : { ee: 0, er: 0 };
+  const pagibig =
+    hasEarnings && settings.deduct_pagibig
+      ? computeMonthlyPagIbig(estimatedMonthlyBasic)
+      : { ee: 0, er: 0 };
+
+  const sssEe = round2(sss.ee / periodDivisor);
+  const sssEr = round2(sss.er / periodDivisor);
+  const philhealthEe = round2(philhealth.ee / periodDivisor);
+  const philhealthEr = round2(philhealth.er / periodDivisor);
+  const pagibigEe = round2(pagibig.ee / periodDivisor);
+  const pagibigEr = round2(pagibig.er / periodDivisor);
+
+  const taxableIncome = Math.max(
+    0,
+    grossPay - allowancePay - sssEe - philhealthEe - pagibigEe
+  );
+  const withholdingTax = settings.deduct_withholding_tax
+    ? computeWithholdingTax(taxableIncome, settings.pay_frequency)
+    : 0;
+
+  const totalDeductions = round2(sssEe + philhealthEe + pagibigEe + withholdingTax);
+  const netPay = round2(Math.max(0, grossPay - totalDeductions));
+  const thirteenthMonthAccrual = round2(Math.max(0, basicPay - lateUndertimeDeduction) / 12);
+
+  return {
+    employee_id: employee.id,
+    employee_name: employee.full_name,
+    employee_code: employee.employee_code,
+    department: employee.department,
+    position: employee.position,
+    pay_basis: employee.pay_basis,
+    base_rate: employee.base_rate,
+    days_worked: daysWorked,
+    regular_hours: round2(regularHours),
+    overtime_hours: round2(overtimeHours),
+    night_diff_hours: round2(nightDiffHours),
+    late_minutes: lateMinutes,
+    undertime_minutes: undertimeMinutes,
+    basic_pay: basicPay,
+    overtime_pay: overtimePay,
+    night_diff_pay: nightDiffPay,
+    holiday_pay: roundedHolidayPay,
+    allowance_pay: allowancePay,
+    late_undertime_deduction: lateUndertimeDeduction,
+    gross_pay: grossPay,
+    sss_ee: sssEe,
+    sss_er: sssEr,
+    philhealth_ee: philhealthEe,
+    philhealth_er: philhealthEr,
+    pagibig_ee: pagibigEe,
+    pagibig_er: pagibigEr,
+    withholding_tax: withholdingTax,
+    total_deductions: totalDeductions,
+    net_pay: netPay,
+    thirteenth_month_accrual: thirteenthMonthAccrual,
+  };
+}
+
+export function round2(n: number): number {
+  return Math.round((n + Math.sign(n) * Number.EPSILON) * 100) / 100;
+}

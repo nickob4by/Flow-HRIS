@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+dist-server/
+tsconfig.tsbuildinfo
+
+# Local SQLite database & backups (never track or overwrite client data)
+data/
+backups/
+*.db
+*.db-shm
+*.db-wal
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db
+
+# Environment secrets
+.env
+.env.*

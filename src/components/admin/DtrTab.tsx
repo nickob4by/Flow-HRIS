@@ -1,0 +1,1103 @@
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  AlertTriangle,
+  Calendar,
+  Download,
+  Edit2,
+  RotateCcw,
+  Search,
+  Users,
+  X,
+} from 'lucide-react';
+import { apiFetch } from '../../lib/api';
+import { downloadCsv, formatTimePht, toPhtDateString } from '../../lib/format';
+import { NotificationBanner } from '../NotificationBanner';
+import type { AttendanceLog, Employee } from '../../../server/types';
+
+function isoToPhtHHMM(iso: string | null): string {
+  if (!iso) return '';
+  const d = new Date(Date.parse(iso) + 8 * 3600 * 1000);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toISOString().slice(11, 16);
+}
+
+function phtHHMMToIso(workDate: string, hhmm: string, refTimeInIso: string | null): string | null {
+  if (!hhmm) return null;
+  const [y, m, d] = workDate.split('-').map(Number);
+  const [hh, mm] = hhmm.split(':').map(Number);
+  let ms = Date.UTC(y, m - 1, d, hh - 8, mm, 0, 0);
+  if (refTimeInIso && ms < Date.parse(refTimeInIso)) {
+    ms += 24 * 3600 * 1000;
+  }
+  return new Date(ms).toISOString();
+}
+
+function formatDateWithWeekday(isoDate: string): { date: string; weekday: string } {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const weekday = dt.toLocaleDateString('en-PH', { weekday: 'short', timeZone: 'UTC' });
+  return { date: isoDate, weekday };
+}
+
+type StatusFilter = 'all' | 'alerts' | 'Present' | 'Late' | 'open' | 'edited';
+
+interface AttendancePolicy {
+  auto_deduct_break: boolean;
+  require_approved_ot: boolean;
+  allowed_break_minutes: number;
+}
+
+interface ApprovedOtRow {
+  employee_id: number;
+  work_date: string;
+  hours: number;
+}
+
+interface EmployeeDtrSummary {
+  employee: Employee;
+  logs: AttendanceLog[];
+  daysWorked: number;
+  regularHours: number;
+  overtimeHours: number;
+  nightDiffHours: number;
+  lateMinutes: number;
+  openCount: number;
+  autoBreakCount: number;
+  undertimeCount: number;
+  unapprovedOtCount: number;
+  alertCount: number;
+}
+
+interface DtrTabProps {
+  focusTarget?: { employeeId: number; workDate: string } | null;
+  onFocusConsumed?: () => void;
+}
+
+export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
+  const [logs, setLogs] = useState<AttendanceLog[]>([]);
+  const [employees, setEmployees] = useState<Employee[]>([]);
+  const [approvedOt, setApprovedOt] = useState<ApprovedOtRow[]>([]);
+  const [policy, setPolicy] = useState<AttendancePolicy>({
+    auto_deduct_break: true,
+    require_approved_ot: true,
+    allowed_break_minutes: 60,
+  });
+  const [start, setStart] = useState(() => toPhtDateString(new Date(Date.now() - 14 * 86400000)));
+  const [end, setEnd] = useState(() => toPhtDateString());
+  const [search, setSearch] = useState('');
+  const [deptFilter, setDeptFilter] = useState('all');
+  const [selectedEmpId, setSelectedEmpId] = useState<number | null>(
+    () => focusTarget?.employeeId ?? null
+  );
+  const [highlightedDate, setHighlightedDate] = useState<string | null>(
+    () => focusTarget?.workDate ?? null
+  );
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [loading, setLoading] = useState(true);
+  const highlightedRowRef = useRef<HTMLTableRowElement | null>(null);
+
+  // Admin Direct DTR Edit modal state
+  const [editingLog, setEditingLog] = useState<AttendanceLog | null>(null);
+  const [editIn, setEditIn] = useState('');
+  const [editBreakOut, setEditBreakOut] = useState('');
+  const [editBreakIn, setEditBreakIn] = useState('');
+  const [editOut, setEditOut] = useState('');
+  const [editNotes, setEditNotes] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const applyPreset = (preset: 'today' | '7d' | 'cutoff' | 'month') => {
+    const todayStr = toPhtDateString();
+    const [y, m, d] = todayStr.split('-').map(Number);
+    if (preset === 'today') {
+      setStart(todayStr);
+      setEnd(todayStr);
+    } else if (preset === '7d') {
+      setStart(toPhtDateString(new Date(Date.now() - 6 * 86400000)));
+      setEnd(todayStr);
+    } else if (preset === 'cutoff') {
+      const mm = String(m).padStart(2, '0');
+      if (d <= 15) {
+        setStart(`${y}-${mm}-01`);
+        setEnd(`${y}-${mm}-15`);
+      } else {
+        const lastDay = new Date(y, m, 0).getDate();
+        setStart(`${y}-${mm}-16`);
+        setEnd(`${y}-${mm}-${String(lastDay).padStart(2, '0')}`);
+      }
+    } else {
+      const mm = String(m).padStart(2, '0');
+      const lastDay = new Date(y, m, 0).getDate();
+      setStart(`${y}-${mm}-01`);
+      setEnd(`${y}-${mm}-${String(lastDay).padStart(2, '0')}`);
+    }
+  };
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const params = new URLSearchParams();
+      if (start) params.set('start', start);
+      if (end) params.set('end', end);
+
+      const [logsRes, empRes] = await Promise.all([
+        apiFetch<{
+          logs: AttendanceLog[];
+          approved_ot?: ApprovedOtRow[];
+          policy?: AttendancePolicy;
+        }>(`/api/admin/attendance?${params.toString()}`, {
+          auth: true,
+        }),
+        apiFetch<{ employees: Employee[] }>('/api/admin/employees', { auth: true }),
+      ]);
+      setLogs(logsRes.logs);
+      setApprovedOt(logsRes.approved_ot ?? []);
+      if (logsRes.policy) setPolicy(logsRes.policy);
+      setEmployees(empRes.employees);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    load();
+  }, [start, end]);
+
+  // Apply deep-link focus from Overview -> Needs Attention
+  useEffect(() => {
+    if (!focusTarget) return;
+    if (focusTarget.workDate < start) setStart(focusTarget.workDate);
+    if (focusTarget.workDate > end) setEnd(focusTarget.workDate);
+    setSearch('');
+    setDeptFilter('all');
+    setStatusFilter('all');
+    setSelectedEmpId(focusTarget.employeeId);
+    setHighlightedDate(focusTarget.workDate);
+    onFocusConsumed?.();
+  }, [focusTarget]);
+
+  // Smoothly scroll the focused date row into view once data renders
+  useEffect(() => {
+    if (!loading && highlightedDate && highlightedRowRef.current) {
+      highlightedRowRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [loading, highlightedDate, selectedEmpId]);
+
+  const activeEmployees = useMemo(
+    () =>
+      employees
+        .filter((e) => e.is_active)
+        .sort((a, b) => a.full_name.localeCompare(b.full_name)),
+    [employees]
+  );
+
+  const departments = useMemo(() => {
+    const set = new Set<string>();
+    for (const emp of activeEmployees) {
+      if (emp.department) set.add(emp.department);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [activeEmployees]);
+
+  const approvedOtMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const row of approvedOt) {
+      map.set(`${row.employee_id}:${row.work_date}`, row.hours);
+    }
+    return map;
+  }, [approvedOt]);
+
+  const getLogFlags = (l: AttendanceLog) => {
+    const autoBreak = !l.break_out && l.break_minutes > 0;
+    const undertime = l.undertime_minutes > 0;
+    const openPunch = l.status === 'Clocked In' || l.status === 'On Break';
+    const approvedHours = approvedOtMap.get(`${l.employee_id}:${l.work_date}`) ?? 0;
+    const unapprovedOt = policy.require_approved_ot && l.overtime_hours > approvedHours;
+    const hasAlert = autoBreak || undertime || openPunch || unapprovedOt;
+    return { autoBreak, undertime, openPunch, unapprovedOt, hasAlert };
+  };
+
+  // Group logs by employee_id and compute per-employee summaries
+  const employeeSummaries = useMemo<EmployeeDtrSummary[]>(() => {
+    const byEmp = new Map<number, AttendanceLog[]>();
+    for (const log of logs) {
+      const arr = byEmp.get(log.employee_id) ?? [];
+      arr.push(log);
+      byEmp.set(log.employee_id, arr);
+    }
+
+    return activeEmployees.map((emp) => {
+      const empLogs = byEmp.get(emp.id) ?? [];
+      let regularHours = 0;
+      let overtimeHours = 0;
+      let nightDiffHours = 0;
+      let lateMinutes = 0;
+      let openCount = 0;
+      let autoBreakCount = 0;
+      let undertimeCount = 0;
+      let unapprovedOtCount = 0;
+      let alertCount = 0;
+
+      for (const l of empLogs) {
+        regularHours += l.regular_hours;
+        overtimeHours += l.overtime_hours;
+        nightDiffHours += l.night_diff_hours;
+        lateMinutes += l.late_minutes;
+        const flags = getLogFlags(l);
+        if (flags.openPunch) openCount += 1;
+        if (flags.autoBreak) autoBreakCount += 1;
+        if (flags.undertime) undertimeCount += 1;
+        if (flags.unapprovedOt) unapprovedOtCount += 1;
+        if (flags.hasAlert) alertCount += 1;
+      }
+
+      return {
+        employee: emp,
+        logs: empLogs,
+        daysWorked: empLogs.length,
+        regularHours,
+        overtimeHours,
+        nightDiffHours,
+        lateMinutes,
+        openCount,
+        autoBreakCount,
+        undertimeCount,
+        unapprovedOtCount,
+        alertCount,
+      };
+    });
+  }, [activeEmployees, logs, approvedOtMap, policy.require_approved_ot]);
+
+  const filteredSummaries = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return employeeSummaries.filter(({ employee }) => {
+      if (deptFilter !== 'all' && employee.department !== deptFilter) return false;
+      if (!q) return true;
+      return (
+        employee.full_name.toLowerCase().includes(q) ||
+        employee.employee_code.toLowerCase().includes(q) ||
+        employee.department.toLowerCase().includes(q) ||
+        employee.position.toLowerCase().includes(q)
+      );
+    });
+  }, [employeeSummaries, search, deptFilter]);
+
+  // Keep selected employee valid when filters or data change
+  useEffect(() => {
+    if (loading) return;
+    if (filteredSummaries.length === 0) {
+      setSelectedEmpId(null);
+      return;
+    }
+    if (!filteredSummaries.some((s) => s.employee.id === selectedEmpId)) {
+      setSelectedEmpId(filteredSummaries[0].employee.id);
+    }
+  }, [loading, filteredSummaries, selectedEmpId]);
+
+  const selectedSummary = useMemo(
+    () => filteredSummaries.find((s) => s.employee.id === selectedEmpId) ?? null,
+    [filteredSummaries, selectedEmpId]
+  );
+
+  // Reset status filter & highlight when switching employees
+  const handleSelectEmployee = (id: number) => {
+    setSelectedEmpId(id);
+    setStatusFilter('all');
+    setHighlightedDate(null);
+  };
+
+  const selectedFilteredLogs = useMemo(() => {
+    if (!selectedSummary) return [];
+    return selectedSummary.logs.filter((l) => {
+      if (statusFilter === 'all') return true;
+      if (statusFilter === 'alerts') return getLogFlags(l).hasAlert;
+      if (statusFilter === 'open') return l.status === 'Clocked In' || l.status === 'On Break';
+      if (statusFilter === 'edited') return Boolean(l.notes);
+      return l.status === statusFilter;
+    });
+  }, [selectedSummary, statusFilter, approvedOtMap, policy.require_approved_ot]);
+
+  const statusCounts = useMemo(() => {
+    if (!selectedSummary) {
+      return { all: 0, alerts: 0, Present: 0, Late: 0, open: 0, edited: 0 };
+    }
+    let alerts = 0;
+    let present = 0;
+    let late = 0;
+    let open = 0;
+    let edited = 0;
+    for (const l of selectedSummary.logs) {
+      if (getLogFlags(l).hasAlert) alerts += 1;
+      if (l.status === 'Present') present += 1;
+      if (l.status === 'Late') late += 1;
+      if (l.status === 'Clocked In' || l.status === 'On Break') open += 1;
+      if (l.notes) edited += 1;
+    }
+    return {
+      all: selectedSummary.logs.length,
+      alerts,
+      Present: present,
+      Late: late,
+      open,
+      edited,
+    };
+  }, [selectedSummary, approvedOtMap, policy.require_approved_ot]);
+
+  const loggedEmployeeCount = useMemo(
+    () => employeeSummaries.filter((s) => s.daysWorked > 0).length,
+    [employeeSummaries]
+  );
+
+  const openEdit = (log: AttendanceLog) => {
+    setEditingLog(log);
+    setEditIn(isoToPhtHHMM(log.time_in));
+    setEditBreakOut(isoToPhtHHMM(log.break_out));
+    setEditBreakIn(isoToPhtHHMM(log.break_in));
+    setEditOut(isoToPhtHHMM(log.time_out));
+    setEditNotes(log.notes || '');
+  };
+
+  const handleSaveEdit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingLog) return;
+    setSaving(true);
+    try {
+      const timeInIso = phtHHMMToIso(editingLog.work_date, editIn, null);
+      const breakOutIso = phtHHMMToIso(editingLog.work_date, editBreakOut, timeInIso);
+      const breakInIso = phtHHMMToIso(editingLog.work_date, editBreakIn, timeInIso);
+      const timeOutIso = phtHHMMToIso(editingLog.work_date, editOut, timeInIso);
+
+      await apiFetch(`/api/admin/attendance/${editingLog.id}`, {
+        method: 'PUT',
+        auth: true,
+        body: JSON.stringify({
+          time_in: timeInIso,
+          break_out: breakOutIso,
+          break_in: breakInIso,
+          time_out: timeOutIso,
+          notes: editNotes.trim(),
+        }),
+      });
+      setEditingLog(null);
+      await load();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const exportLogsToCsv = (filename: string, rows: AttendanceLog[]) => {
+    downloadCsv(
+      filename,
+      [
+        'Date',
+        'Code',
+        'Employee',
+        'Department',
+        'Time In',
+        'Break Out',
+        'Break In',
+        'Time Out',
+        'Break (m)',
+        'Reg (h)',
+        'OT (h)',
+        'Night Diff (h)',
+        'Late (m)',
+        'Status',
+        'Audit Note',
+      ],
+      rows.map((l) => [
+        l.work_date,
+        l.employee_code ?? '',
+        l.employee_name ?? '',
+        l.department ?? '',
+        formatTimePht(l.time_in),
+        formatTimePht(l.break_out),
+        formatTimePht(l.break_in),
+        formatTimePht(l.time_out),
+        l.break_minutes,
+        l.regular_hours,
+        l.overtime_hours,
+        l.night_diff_hours,
+        l.late_minutes,
+        l.status,
+        l.notes ?? '',
+      ])
+    );
+  };
+
+  const handleExportAll = () => {
+    exportLogsToCsv(`DTR_ALL_${start}_to_${end}.csv`, logs);
+  };
+
+  const handleExportEmployee = () => {
+    if (!selectedSummary) return;
+    const slug = selectedSummary.employee.employee_code || selectedSummary.employee.full_name.replace(/\s+/g, '_');
+    exportLogsToCsv(`DTR_${slug}_${start}_to_${end}.csv`, selectedSummary.logs);
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Header */}
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-bold tracking-tight text-[var(--ink)]">
+            Daily Time Record (DTR)
+          </h2>
+          <p className="text-sm text-[var(--ink-muted)]">
+            Review attendance logs by employee, check tardiness and open punches, and apply HR adjustments
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleExportAll}
+          disabled={logs.length === 0}
+          className="hris-btn-secondary inline-flex items-center gap-2 px-4 py-2 text-sm disabled:opacity-50"
+        >
+          <Download className="h-4 w-4" aria-hidden="true" />
+          Export All CSV
+        </button>
+      </div>
+
+      {/* Global Date Range & Quick Presets */}
+      <div className="hris-panel flex flex-wrap items-end justify-between gap-3 p-4">
+        <div className="flex flex-wrap items-end gap-3">
+          <div>
+            <label htmlFor="dtr-start" className="block text-xs font-semibold text-[var(--ink-secondary)]">
+              From
+            </label>
+            <input
+              id="dtr-start"
+              type="date"
+              value={start}
+              onChange={(e) => setStart(e.target.value)}
+              className="hris-input mt-1 px-3 py-1.5 text-sm"
+            />
+          </div>
+          <div>
+            <label htmlFor="dtr-end" className="block text-xs font-semibold text-[var(--ink-secondary)]">
+              To
+            </label>
+            <input
+              id="dtr-end"
+              type="date"
+              value={end}
+              onChange={(e) => setEnd(e.target.value)}
+              className="hris-input mt-1 px-3 py-1.5 text-sm"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 pb-0.5">
+            {[
+              { id: 'today' as const, label: 'Today' },
+              { id: '7d' as const, label: 'Last 7 Days' },
+              { id: 'cutoff' as const, label: 'This Cutoff' },
+              { id: 'month' as const, label: 'This Month' },
+            ].map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => applyPreset(p.id)}
+                className="hris-btn-secondary px-2.5 py-1.5 text-xs"
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 text-xs text-[var(--ink-muted)] tabular-nums">
+          <Users className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>
+            <strong className="font-semibold text-[var(--ink)]">{loggedEmployeeCount}</strong> of{' '}
+            {activeEmployees.length} active staff logged ·{' '}
+            <strong className="font-semibold text-[var(--ink)]">{logs.length}</strong> records
+          </span>
+        </div>
+      </div>
+
+      {/* Master-Detail Split Layout */}
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[264px_minmax(0,1fr)]">
+        {/* LEFT: Employee Directory */}
+        <aside className="hris-panel flex flex-col overflow-hidden lg:max-h-[74vh]">
+          <div className="space-y-2.5 border-b border-[var(--border)] bg-[var(--surface-subtle)] p-3">
+            <div className="relative">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]"
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search employee or code..."
+                aria-label="Search employee directory"
+                className="hris-input w-full py-1.5 pl-8 pr-3 text-xs"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <select
+                value={deptFilter}
+                onChange={(e) => setDeptFilter(e.target.value)}
+                aria-label="Filter by department"
+                className="hris-input w-full px-2.5 py-1.5 text-xs"
+              >
+                <option value="all">All Departments ({activeEmployees.length})</option>
+                {departments.map((d) => (
+                  <option key={d} value={d}>
+                    {d}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div
+            role="listbox"
+            aria-label="Employees"
+            className="divide-y divide-[var(--border)] overflow-y-auto max-h-[320px] lg:max-h-none"
+          >
+            {loading ? (
+              <p className="px-4 py-8 text-center text-xs text-[var(--ink-muted)]">
+                Loading employees...
+              </p>
+            ) : filteredSummaries.length === 0 ? (
+              <p className="px-4 py-8 text-center text-xs text-[var(--ink-muted)]">
+                No employees match your filter.
+              </p>
+            ) : (
+              filteredSummaries.map((item) => {
+                const {
+                  employee,
+                  daysWorked,
+                  regularHours,
+                  overtimeHours,
+                  lateMinutes,
+                  openCount,
+                  alertCount,
+                } = item;
+                const isSelected = employee.id === selectedEmpId;
+                const hasLogs = daysWorked > 0;
+
+                return (
+                  <button
+                    key={employee.id}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    onClick={() => handleSelectEmployee(employee.id)}
+                    className={`w-full border-l-2 px-3 py-2.5 text-left transition ${
+                      isSelected
+                        ? 'border-l-[var(--accent)] bg-[var(--accent-soft)]'
+                        : 'border-l-transparent hover:bg-[var(--surface-hover)]'
+                    } ${!hasLogs && !isSelected ? 'opacity-65' : ''}`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-[var(--ink)]">
+                          {employee.full_name}
+                        </p>
+                        <p className="truncate text-xs text-[var(--ink-muted)]">
+                          {employee.department} · {employee.employee_code}
+                        </p>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-md px-1.5 py-0.5 text-xs font-semibold tabular-nums ${
+                          hasLogs
+                            ? isSelected
+                              ? 'bg-[var(--surface)] text-[var(--accent)]'
+                              : 'bg-[var(--surface-subtle)] text-[var(--ink-secondary)]'
+                            : 'bg-[var(--surface-subtle)] text-[var(--ink-muted)]'
+                        }`}
+                      >
+                        {daysWorked}d
+                      </span>
+                    </div>
+
+                    <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs tabular-nums">
+                      {hasLogs ? (
+                        <>
+                          <span className="text-[var(--ink-secondary)]">
+                            {regularHours.toFixed(1)}h
+                            {overtimeHours > 0 && (
+                              <span className="ml-1 font-semibold text-[var(--ok)]">
+                                +{overtimeHours.toFixed(1)}h OT
+                              </span>
+                            )}
+                          </span>
+                          {lateMinutes > 0 && (
+                            <span className="font-semibold text-[var(--warn)]">
+                              {lateMinutes}m late
+                            </span>
+                          )}
+                          {openCount > 0 && (
+                            <span className="font-semibold text-[var(--info)]">
+                              {openCount} open
+                            </span>
+                          )}
+                          {alertCount > 0 && (
+                            <span className="inline-flex items-center gap-0.5 font-semibold text-[var(--danger)]">
+                              <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                              {alertCount}
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        <span className="text-[var(--ink-muted)]">No punches in range</span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </aside>
+
+        {/* RIGHT: Selected Employee DTR Ledger */}
+        <section className="hris-panel min-w-0 overflow-hidden">
+          {!selectedSummary ? (
+            <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
+              <Calendar className="h-8 w-8 text-[var(--ink-muted)]" aria-hidden="true" />
+              <p className="mt-3 text-sm font-semibold text-[var(--ink)]">No employee selected</p>
+              <p className="mt-1 text-xs text-[var(--ink-muted)]">
+                Choose an employee from the directory to view their daily time record.
+              </p>
+            </div>
+          ) : (
+            <>
+              {/* Employee Header */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] px-5 py-4">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-base font-bold tracking-tight text-[var(--ink)]">
+                      {selectedSummary.employee.full_name}
+                    </h3>
+                    <span className="rounded-md bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-xs font-medium text-[var(--ink-secondary)]">
+                      {selectedSummary.employee.employee_code}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                    {selectedSummary.employee.department} · {selectedSummary.employee.position} ·{' '}
+                    {selectedSummary.employee.pay_basis === 'daily' ? 'Daily Rate' : 'Monthly Rate'}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleExportEmployee}
+                  disabled={selectedSummary.logs.length === 0}
+                  className="hris-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs disabled:opacity-50"
+                >
+                  <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                  Export Employee CSV
+                </button>
+              </div>
+
+              {/* 4-Metric Summary Strip */}
+              <div className="grid grid-cols-2 divide-y divide-[var(--border)] border-b border-[var(--border)] bg-[var(--surface-subtle)] sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+                <div className="px-4 py-3">
+                  <p className="text-xs text-[var(--ink-muted)]">Days Logged</p>
+                  <p className="mt-0.5 text-lg font-bold tabular-nums text-[var(--ink)]">
+                    {selectedSummary.daysWorked}
+                  </p>
+                </div>
+                <div className="px-4 py-3">
+                  <p className="text-xs text-[var(--ink-muted)]">Regular Hours</p>
+                  <p className="mt-0.5 text-lg font-bold tabular-nums text-[var(--ink)]">
+                    {selectedSummary.regularHours.toFixed(1)}h
+                  </p>
+                </div>
+                <div className="px-4 py-3">
+                  <p className="text-xs text-[var(--ink-muted)]">OT / Night Diff</p>
+                  <p className="mt-0.5 text-lg font-bold tabular-nums">
+                    <span className={selectedSummary.overtimeHours > 0 ? 'text-[var(--ok)]' : 'text-[var(--ink)]'}>
+                      {selectedSummary.overtimeHours.toFixed(1)}h
+                    </span>
+                    <span className="mx-1.5 text-xs font-normal text-[var(--ink-muted)]">/</span>
+                    <span className={selectedSummary.nightDiffHours > 0 ? 'text-[var(--info)]' : 'text-[var(--ink-muted)]'}>
+                      {selectedSummary.nightDiffHours.toFixed(1)}h
+                    </span>
+                  </p>
+                </div>
+                <div className="px-4 py-3">
+                  <p className="text-xs text-[var(--ink-muted)]">Total Late</p>
+                  <p
+                    className={`mt-0.5 text-lg font-bold tabular-nums ${
+                      selectedSummary.lateMinutes > 0 ? 'text-[var(--danger)]' : 'text-[var(--ink)]'
+                    }`}
+                  >
+                    {selectedSummary.lateMinutes}m
+                  </p>
+                </div>
+              </div>
+
+              {/* Attendance Alerts Summary Banner (when exceptions exist) */}
+              {selectedSummary.alertCount > 0 && (
+                <div className="border-b border-[var(--border)] px-5 py-3">
+                  <NotificationBanner
+                    variant="warning"
+                    title={`Attendance Alerts (${selectedSummary.alertCount})`}
+                    message={[
+                      selectedSummary.openCount > 0 ? `${selectedSummary.openCount} open punch` : '',
+                      selectedSummary.autoBreakCount > 0
+                        ? `${selectedSummary.autoBreakCount} auto-deducted break`
+                        : '',
+                      selectedSummary.undertimeCount > 0
+                        ? `${selectedSummary.undertimeCount} undertime`
+                        : '',
+                      selectedSummary.unapprovedOtCount > 0
+                        ? `${selectedSummary.unapprovedOtCount} unapproved OT`
+                        : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                    action={{
+                      label: statusFilter === 'alerts' ? 'Show all days' : 'Filter alerts →',
+                      onClick: () =>
+                        setStatusFilter(statusFilter === 'alerts' ? 'all' : 'alerts'),
+                    }}
+                  />
+                </div>
+              )}
+
+              {/* Status Filter Chips */}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-5 py-2.5">
+                <div className="flex flex-wrap items-center gap-1">
+                  {(
+                    [
+                      { id: 'all', label: 'All', count: statusCounts.all },
+                      { id: 'alerts', label: 'Alerts', count: statusCounts.alerts },
+                      { id: 'Present', label: 'Present', count: statusCounts.Present },
+                      { id: 'Late', label: 'Late', count: statusCounts.Late },
+                      { id: 'open', label: 'Open Punch', count: statusCounts.open },
+                      { id: 'edited', label: 'Audited', count: statusCounts.edited },
+                    ] as Array<{ id: StatusFilter; label: string; count: number }>
+                  ).map((chip) => {
+                    const active = statusFilter === chip.id;
+                    return (
+                      <button
+                        key={chip.id}
+                        type="button"
+                        onClick={() => setStatusFilter(chip.id)}
+                        className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold transition ${
+                          active
+                            ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                            : 'text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]'
+                        }`}
+                      >
+                        <span>{chip.label}</span>
+                        <span className="tabular-nums opacity-75">{chip.count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <span className="text-xs text-[var(--ink-muted)] tabular-nums">
+                  {start} → {end}
+                </span>
+              </div>
+
+              {/* Employee Daily DTR Table */}
+              <div className="max-h-[56vh] overflow-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="sticky top-0 z-10 border-b border-[var(--border)] bg-[var(--surface-subtle)] text-xs font-semibold text-[var(--ink-muted)]">
+                    <tr>
+                      <th className="py-2.5 pl-4 pr-2.5 whitespace-nowrap">Date</th>
+                      <th className="px-2.5 py-2.5 whitespace-nowrap">Time In</th>
+                      <th className="px-2.5 py-2.5 whitespace-nowrap">Time Out</th>
+                      <th className="px-2.5 py-2.5 text-right whitespace-nowrap">Break</th>
+                      <th className="px-2.5 py-2.5 text-right whitespace-nowrap">Reg / OT</th>
+                      <th className="px-2.5 py-2.5 text-right whitespace-nowrap">ND</th>
+                      <th className="px-2.5 py-2.5 text-right whitespace-nowrap">Late</th>
+                      <th className="px-2.5 py-2.5 whitespace-nowrap">Status</th>
+                      <th className="py-2.5 pl-2.5 pr-4 text-right whitespace-nowrap">Adjust</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border)]">
+                    {loading ? (
+                      <tr>
+                        <td colSpan={9} className="px-4 py-10 text-center text-xs text-[var(--ink-muted)]">
+                          Loading DTR logs...
+                        </td>
+                      </tr>
+                    ) : selectedSummary.logs.length === 0 ? (
+                      <tr>
+                        <td colSpan={9} className="px-4 py-12 text-center">
+                          <p className="text-sm font-semibold text-[var(--ink)]">
+                            No attendance records in this date range
+                          </p>
+                          <p className="mt-1 text-xs text-[var(--ink-muted)]">
+                            {selectedSummary.employee.full_name} has no kiosk punches between {start} and {end}.
+                          </p>
+                        </td>
+                      </tr>
+                    ) : selectedFilteredLogs.length === 0 ? (
+                      <tr>
+                        <td colSpan={9} className="px-4 py-10 text-center">
+                          <p className="text-xs text-[var(--ink-muted)]">
+                            No logs match the selected status filter.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setStatusFilter('all')}
+                            className="mt-2 text-xs font-semibold text-[var(--accent)] hover:underline"
+                          >
+                            Show all {selectedSummary.logs.length} logs
+                          </button>
+                        </td>
+                      </tr>
+                    ) : (
+                      selectedFilteredLogs.map((log) => {
+                        const { date, weekday } = formatDateWithWeekday(log.work_date);
+                        const flags = getLogFlags(log);
+                        const breakRange = log.break_out
+                          ? `${formatTimePht(log.break_out)} – ${formatTimePht(log.break_in)}`
+                          : flags.autoBreak
+                            ? `Auto-deducted ${log.break_minutes}m unpaid meal break (no break punched)`
+                            : undefined;
+                        const isHighlighted = highlightedDate === log.work_date;
+                        return (
+                          <tr
+                            key={log.id}
+                            ref={isHighlighted ? highlightedRowRef : undefined}
+                            onClick={() => {
+                              if (isHighlighted) setHighlightedDate(null);
+                            }}
+                            className={`transition ${
+                              isHighlighted
+                                ? 'bg-[var(--accent-soft)] ring-1 ring-inset ring-[var(--accent)]'
+                                : 'hover:bg-[var(--surface-hover)]'
+                            }`}
+                          >
+                            <td className="py-2.5 pl-4 pr-2.5 whitespace-nowrap">
+                              <div className="flex items-center gap-1.5 font-mono text-xs">
+                                <span className="font-semibold text-[var(--ink)]">{date}</span>
+                                <span className="text-[var(--ink-muted)]">{weekday}</span>
+                              </div>
+                              {(flags.undertime || flags.unapprovedOt || log.notes) && (
+                                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs">
+                                  {flags.undertime && (
+                                    <span className="font-medium text-[var(--danger)]">
+                                      UT {log.undertime_minutes}m
+                                    </span>
+                                  )}
+                                  {flags.unapprovedOt && (
+                                    <span
+                                      className="font-medium text-[var(--warn)]"
+                                      title="Employee must file an Overtime Request on the kiosk, then HR approves it in Approvals"
+                                    >
+                                      OT unapproved (awaiting request)
+                                    </span>
+                                  )}
+                                  {log.notes && (
+                                    <span
+                                      className="max-w-[160px] truncate text-[var(--accent)]"
+                                      title={log.notes}
+                                    >
+                                      Note: {log.notes}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-2.5 py-2.5 font-mono text-xs text-[var(--ink-secondary)] whitespace-nowrap">
+                              {formatTimePht(log.time_in)}
+                            </td>
+                            <td className="px-2.5 py-2.5 font-mono text-xs text-[var(--ink-secondary)] whitespace-nowrap">
+                              {formatTimePht(log.time_out)}
+                            </td>
+                            <td
+                              className={`px-2.5 py-2.5 text-right font-mono text-xs whitespace-nowrap ${
+                                flags.autoBreak
+                                  ? 'font-semibold text-[var(--warn)]'
+                                  : 'text-[var(--ink-muted)]'
+                              }`}
+                              title={breakRange}
+                            >
+                              {log.break_out
+                                ? `${log.break_minutes}m`
+                                : flags.autoBreak
+                                  ? `Auto ${log.break_minutes}m`
+                                  : '—'}
+                            </td>
+                            <td className="px-2.5 py-2.5 text-right font-mono text-xs font-semibold text-[var(--ink)] whitespace-nowrap">
+                              {log.regular_hours}h
+                              {log.overtime_hours > 0 && (
+                                <span
+                                  className={`ml-1 ${
+                                    flags.unapprovedOt ? 'text-[var(--warn)]' : 'text-[var(--ok)]'
+                                  }`}
+                                  title={
+                                    flags.unapprovedOt
+                                      ? 'Overtime not yet approved by HR — excluded from payroll until approved'
+                                      : 'Approved overtime'
+                                  }
+                                >
+                                  +{log.overtime_hours}h
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-2.5 py-2.5 text-right font-mono text-xs text-[var(--info)] whitespace-nowrap">
+                              {log.night_diff_hours > 0 ? `${log.night_diff_hours}h` : '—'}
+                            </td>
+                            <td className="px-2.5 py-2.5 text-right font-mono text-xs text-[var(--danger)] whitespace-nowrap">
+                              {log.late_minutes > 0 ? `${log.late_minutes}m` : '—'}
+                            </td>
+                            <td className="px-2.5 py-2.5 whitespace-nowrap">
+                              <span
+                                className={`inline-flex rounded-md border px-2 py-0.5 text-xs font-semibold ${
+                                  log.status === 'Present'
+                                    ? 'border-[var(--ok-border)] bg-[var(--ok-soft)] text-[var(--ok)]'
+                                    : log.status === 'Late'
+                                      ? 'border-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--warn)]'
+                                      : log.status === 'Clocked In'
+                                        ? 'border-[var(--info-border)] bg-[var(--info-soft)] text-[var(--info)]'
+                                        : 'border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)]'
+                                }`}
+                              >
+                                {log.status}
+                              </span>
+                            </td>
+                            <td className="py-2.5 pl-2.5 pr-4 text-right whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => openEdit(log)}
+                                aria-label={`Edit DTR for ${selectedSummary.employee.full_name} on ${log.work_date}`}
+                                className="hris-btn-secondary inline-flex items-center gap-1 px-2 py-1 text-xs"
+                              >
+                                <Edit2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                Edit
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </section>
+      </div>
+
+      {/* Admin Direct DTR Override Modal */}
+      {editingLog && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="dtr-edit-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+        >
+          <div className="hris-panel w-full max-w-lg p-6 shadow-2xl">
+            <div className="flex items-start justify-between border-b border-[var(--border)] pb-3">
+              <div>
+                <h3 id="dtr-edit-title" className="text-base font-bold text-[var(--ink)]">
+                  Adjust DTR Timestamps
+                </h3>
+                <p className="text-xs text-[var(--ink-muted)]">
+                  {editingLog.employee_name} · <span className="font-mono">{editingLog.work_date}</span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingLog(null)}
+                aria-label="Close DTR edit modal"
+                className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)]"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEdit} className="mt-4 space-y-4">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                    Time In (PHT)
+                  </label>
+                  <input
+                    type="time"
+                    value={editIn}
+                    onChange={(e) => setEditIn(e.target.value)}
+                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                    Time Out (PHT)
+                  </label>
+                  <div className="mt-1 flex gap-1.5">
+                    <input
+                      type="time"
+                      value={editOut}
+                      onChange={(e) => setEditOut(e.target.value)}
+                      className="hris-input w-full px-3 py-2 text-sm"
+                    />
+                    {editOut && (
+                      <button
+                        type="button"
+                        onClick={() => setEditOut('')}
+                        title="Clear accidental Time Out"
+                        className="hris-btn-secondary flex-none px-2.5 text-xs text-[var(--danger)]"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                    Break Out (PHT)
+                  </label>
+                  <input
+                    type="time"
+                    value={editBreakOut}
+                    onChange={(e) => setEditBreakOut(e.target.value)}
+                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                    Break In (PHT)
+                  </label>
+                  <input
+                    type="time"
+                    value={editBreakIn}
+                    onChange={(e) => setEditBreakIn(e.target.value)}
+                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                  Audit Note (required)
+                </label>
+                <input
+                  required
+                  value={editNotes}
+                  onChange={(e) => setEditNotes(e.target.value)}
+                  placeholder="e.g. Cleared accidental Time Out — staff went on break"
+                  className="hris-input mt-1 w-full px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 border-t border-[var(--border)] pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingLog(null)}
+                  className="hris-btn-secondary px-4 py-2 text-sm"
+                >
+                  Cancel
+                </button>
+                <button type="submit" disabled={saving} className="hris-btn-primary px-5 py-2 text-sm">
+                  {saving ? 'Recalculating...' : 'Save & Recalculate DTR'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
