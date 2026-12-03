@@ -246,53 +246,55 @@ export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
 
       {/* Main Content */}
       <div className="flex flex-1 flex-col min-w-0">
-        {/* Mobile Top Bar */}
-        <header className="no-print flex items-center justify-between border-b border-[var(--border)] bg-[var(--surface)] px-4 py-3 md:hidden">
-          <div className="flex items-center gap-2">
-            <span className="h-2 w-2 rounded-full bg-[var(--accent)]" aria-hidden="true" />
-            <span className="text-sm font-bold text-[var(--ink)]">FLOW HRIS</span>
-          </div>
-          <div className="flex items-center gap-2">
-            <ThemeToggle compact />
-            <button
-              type="button"
-              onClick={onLockToKiosk}
-              className="hris-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
-            >
-              <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-              Kiosk
-            </button>
-          </div>
-        </header>
+        {/* Sticky Mobile Top Bar + Nav Strip */}
+        <div className="no-print sticky top-0 z-30 md:hidden">
+          <header className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--surface)]/95 px-4 py-3 backdrop-blur-md">
+            <div className="flex items-center gap-2">
+              <span className="h-2 w-2 rounded-full bg-[var(--accent)]" aria-hidden="true" />
+              <span className="text-sm font-bold text-[var(--ink)]">FLOW HRIS</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <ThemeToggle compact />
+              <button
+                type="button"
+                onClick={onLockToKiosk}
+                className="hris-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+              >
+                <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                Kiosk
+              </button>
+            </div>
+          </header>
 
-        {/* Mobile Nav Strip */}
-        <div className="no-print flex gap-1 overflow-x-auto border-b border-[var(--border)] bg-[var(--sidebar)] px-4 py-2 md:hidden">
-          {navItems.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setTab(item.id)}
-              className={`flex-none inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold ${
-                tab === item.id
-                  ? 'bg-[var(--surface)] text-[var(--ink)] ring-1 ring-[var(--border)]'
-                  : 'text-[var(--ink-muted)]'
-              }`}
-            >
-              {item.label}
-              {item.badge !== undefined && item.badge > 0 && (
-                <span className="rounded-full bg-[var(--accent)] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[var(--accent-ink)]">
-                  {item.badge}
-                </span>
-              )}
-            </button>
-          ))}
+          {/* Mobile Nav Strip */}
+          <div className="flex gap-1 overflow-x-auto border-b border-[var(--border)] bg-[var(--sidebar)]/95 px-4 py-2 backdrop-blur-md">
+            {navItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={`flex-none inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold ${
+                  tab === item.id
+                    ? 'bg-[var(--surface)] text-[var(--ink)] ring-1 ring-[var(--border)]'
+                    : 'text-[var(--ink-muted)]'
+                }`}
+              >
+                {item.label}
+                {item.badge !== undefined && item.badge > 0 && (
+                  <span className="rounded-full bg-[var(--accent)] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[var(--accent-ink)]">
+                    {item.badge}
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
         </div>
 
         <main className="mx-auto flex-1 p-5 sm:p-8 max-w-7xl w-full">
           {tab === 'dashboard' && (
             <div className="space-y-6">
               {/* Header + Cutoff & Holiday Context Strip */}
-              <div className="flex flex-wrap items-end justify-between gap-3">
+              <div className="hris-page-header flex flex-wrap items-end justify-between gap-3">
                 <div>
                   <h1 className="text-2xl font-bold tracking-tight text-[var(--ink)]">
                     Operations Overview

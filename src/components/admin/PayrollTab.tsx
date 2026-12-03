@@ -204,7 +204,7 @@ export function PayrollTab() {
 
   return (
     <div className="space-y-6">
-      <div>
+      <div className="hris-page-header">
         <h2 className="text-xl font-bold tracking-tight text-[var(--ink)]">
           Payroll
         </h2>

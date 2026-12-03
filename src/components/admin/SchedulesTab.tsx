@@ -534,7 +534,7 @@ export function SchedulesTab() {
   return (
     <div className="space-y-5">
       {/* Header + Export Actions */}
-      <div className="flex flex-wrap items-end justify-between gap-3">
+      <div className="hris-page-header flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 className="text-xl font-bold tracking-tight text-[var(--ink)]">
             Weekly Shift Schedule

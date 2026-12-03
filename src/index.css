@@ -114,6 +114,37 @@
   border-radius: 0.75rem;
 }
 
+/* Sticky Operate-mode page header inside Admin Portal tabs */
+.hris-page-header {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  margin-top: -1.25rem;
+  padding-top: 1.25rem;
+  padding-bottom: 1rem;
+  background-color: color-mix(in srgb, var(--canvas) 92%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--border);
+}
+@media (min-width: 640px) {
+  .hris-page-header {
+    margin-top: -2rem;
+    padding-top: 1.5rem;
+    padding-bottom: 1rem;
+  }
+}
+@media (max-width: 767px) {
+  .hris-page-header {
+    position: static;
+    margin-top: 0;
+    padding-top: 0;
+    padding-bottom: 0.75rem;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
 .hris-btn-primary {
   background-color: var(--accent);
   color: var(--accent-ink);
@@ -201,5 +232,12 @@
   }
   .no-print {
     display: none !important;
+  }
+  .hris-page-header {
+    position: static !important;
+    margin-top: 0 !important;
+    padding-top: 0 !important;
+    backdrop-filter: none !important;
+    background-color: #ffffff !important;
   }
 }

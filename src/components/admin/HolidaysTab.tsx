@@ -87,7 +87,7 @@ export function HolidaysTab() {
 
   return (
     <div className="space-y-5">
-      <div>
+      <div className="hris-page-header">
         <h2 className="text-xl font-bold tracking-tight text-[var(--ink)]">
           Philippine Holiday Calendar
         </h2>

@@ -256,7 +256,7 @@ export function SettingsTab() {
 
   return (
     <div className="mx-auto max-w-3xl space-y-5">
-      <div>
+      <div className="hris-page-header">
         <h2 className="text-xl font-bold tracking-tight text-[var(--ink)]">Settings</h2>
         <p className="text-sm text-[var(--ink-muted)]">
           Manage company details, payroll rules, departments, and admin security

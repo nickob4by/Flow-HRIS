@@ -170,7 +170,7 @@ export function EmployeesTab() {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="hris-page-header flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-bold tracking-tight text-[var(--ink)]">Employees</h2>
           <p className="text-sm text-[var(--ink-muted)]">

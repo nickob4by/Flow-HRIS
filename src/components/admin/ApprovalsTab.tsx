@@ -243,7 +243,7 @@ export function ApprovalsTab({ onDecision }: ApprovalsTabProps) {
 
   return (
     <div className="space-y-5">
-      <div>
+      <div className="hris-page-header">
         <h2 className="text-xl font-bold tracking-tight text-[var(--ink)]">Approvals</h2>
         <p className="text-sm text-[var(--ink-muted)]">
           Unified queue for DTR time corrections, leave filings, and overtime requests (pending items pinned at top)
