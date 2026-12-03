@@ -2,13 +2,19 @@
 
 Self-hosted HRIS, PIN Time Kiosk, DTR, Shift Scheduling, Leave/OT Approvals, and Philippine DOLE/BIR/SSS/PhilHealth/Pag-IBIG Payroll app powered by **React 19 + Express 5 + Node built-in SQLite (`node:sqlite`)**.
 
-## Prerequisites (Client PC)
+## Zero-Prerequisite 1-Line Install (Brand-New Windows PC)
+Open **PowerShell as Administrator** and paste this single line — it automatically installs **Git** and **Node.js 22 LTS** (via built-in `winget`), clones the repo to `C:\Flow-HRIS`, builds the app, creates the Desktop & Startup shortcuts + LAN firewall rule, and launches FLOW HRIS:
+
+```powershell
+irm https://raw.githubusercontent.com/nickob4by/Flow-HRIS/main/scripts/bootstrap.ps1 | iex
+```
+
+---
+
+## Manual Install (If Git & Node.js 22+ Are Already Installed)
 - **Windows 10 / 11**
 - **Node.js 22 LTS or newer** ([nodejs.org](https://nodejs.org/)) — required for `node:sqlite`
 - **Git** ([git-scm.com](https://git-scm.com/))
-
-## One-Click Client Install
-Open **PowerShell** (run as Administrator if you also want the Windows Firewall rule for LAN/Wi-Fi devices created automatically):
 
 ```powershell
 git clone https://github.com/nickob4by/Flow-HRIS.git C:\Flow-HRIS
