@@ -391,12 +391,20 @@ export function computeEmployeePayroll(
         ? 1
         : 2;
 
-  // Compute Approved Paid Leave days (VL / SL / SIL) falling inside this cutoff
+  // Never count future dates (after today PHT) as absences or unworked holidays during mid-cutoff previews
+  const todayPht = toPhtDate();
+  const effectiveEnd = period
+    ? period.end < todayPht
+      ? period.end
+      : todayPht
+    : todayPht;
+
+  // Compute Approved Paid Leave days (VL / SL / SIL) falling inside this cutoff up to effectiveEnd
   const paidLeaveDates = new Set<string>();
   for (const leave of approvedLeaves) {
     if (leave.status !== 'approved' || !PAID_LEAVE_TYPES.has(leave.leave_type)) continue;
     const rangeStart = period && leave.start_date < period.start ? period.start : leave.start_date;
-    const rangeEnd = period && leave.end_date > period.end ? period.end : leave.end_date;
+    const rangeEnd = leave.end_date > effectiveEnd ? effectiveEnd : leave.end_date;
     for (const d of expandIsoDateRange(rangeStart, rangeEnd)) {
       if (workedDates.has(d)) continue;
       if (scheduleByDate.get(d)?.is_rest_day) continue;
@@ -406,20 +414,36 @@ export function computeEmployeePayroll(
   }
   const paidLeaveDays = paidLeaveDates.size;
 
-  // Expected scheduled workdays in this cutoff (excluding Rest Days & Regular Holidays)
+  // Unworked Regular Holidays that have already occurred up to effectiveEnd
   const unworkedRegularHolidays = holidays.filter(
-    (h) => h.holiday_type === 'regular' && !workedDates.has(h.holiday_date)
+    (h) =>
+      h.holiday_type === 'regular' &&
+      h.holiday_date <= effectiveEnd &&
+      !workedDates.has(h.holiday_date)
+  );
+
+  // Expected scheduled workdays elapsed so far in this cutoff (excluding Rest Days, Regular Holidays, and future dates)
+  const fullPeriodWorkdays = Math.max(
+    0,
+    Math.round(workDaysPerMonth / periodDivisor) - unworkedRegularHolidays.length
   );
   let expectedWorkdays: number;
   if (schedules.length > 0) {
     expectedWorkdays = schedules.filter(
-      (s) => !s.is_rest_day && holidayByDate.get(s.work_date)?.holiday_type !== 'regular'
+      (s) =>
+        s.work_date <= effectiveEnd &&
+        !s.is_rest_day &&
+        holidayByDate.get(s.work_date)?.holiday_type !== 'regular'
     ).length;
+  } else if (period && period.end > todayPht) {
+    // Mid-cutoff without schedules: count elapsed Mon–Sat days up to today (capped at fullPeriodWorkdays)
+    const elapsedDates = expandIsoDateRange(period.start, effectiveEnd).filter((d) => {
+      const dow = new Date(`${d}T00:00:00Z`).getUTCDay();
+      return dow !== 0 && holidayByDate.get(d)?.holiday_type !== 'regular';
+    });
+    expectedWorkdays = Math.min(fullPeriodWorkdays, elapsedDates.length);
   } else {
-    expectedWorkdays = Math.max(
-      0,
-      Math.round(workDaysPerMonth / periodDivisor) - unworkedRegularHolidays.length
-    );
+    expectedWorkdays = fullPeriodWorkdays;
   }
 
   const effectivePaidDays = daysWorked + paidLeaveDays;
