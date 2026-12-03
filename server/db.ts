@@ -11,10 +11,78 @@ const DATA_DIR = path.resolve(__dirname, '..', 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
 export const DB_PATH = path.join(DATA_DIR, 'hris.db');
-export const db = new DatabaseSync(DB_PATH);
+export let db = new DatabaseSync(DB_PATH);
 
 db.exec('PRAGMA journal_mode = WAL;');
 db.exec('PRAGMA foreign_keys = ON;');
+
+/**
+ * Validate an uploaded SQLite backup file, save a pre-restore safety snapshot of the
+ * current database, swap hris.db cleanly on disk, reopen the live connection, and run
+ * any pending schema migrations.
+ */
+export function restoreDatabaseFromFile(tempFilePath: string, safetyBackupPath: string): void {
+  // 1. Validate candidate SQLite file before touching the live DB
+  const probe = new DatabaseSync(tempFilePath, { readOnly: true });
+  try {
+    const check = probe.prepare('PRAGMA quick_check').get() as { quick_check?: string } | undefined;
+    if (check?.quick_check !== 'ok') {
+      throw new Error('Backup file failed SQLite integrity check.');
+    }
+    const tables = new Set(
+      (
+        probe
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+          .all() as Array<{ name: string }>
+      ).map((r) => r.name)
+    );
+    const required = ['settings', 'admins', 'employees', 'attendance_logs'];
+    const missing = required.filter((t) => !tables.has(t));
+    if (missing.length > 0) {
+      throw new Error(`Not a valid FLOW HRIS backup (missing tables: ${missing.join(', ')}).`);
+    }
+  } finally {
+    probe.close();
+  }
+
+  // 2. Checkpoint & save pre-restore safety snapshot
+  try {
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+  } catch {
+    // ignore if busy
+  }
+  fs.mkdirSync(path.dirname(safetyBackupPath), { recursive: true });
+  fs.copyFileSync(DB_PATH, safetyBackupPath);
+
+  // 3. Close live handle, swap file, reopen & run migrations
+  db.close();
+  try {
+    for (const suffix of ['-wal', '-shm']) {
+      const sidecar = `${DB_PATH}${suffix}`;
+      if (fs.existsSync(sidecar)) fs.unlinkSync(sidecar);
+    }
+    fs.copyFileSync(tempFilePath, DB_PATH);
+    db = new DatabaseSync(DB_PATH);
+    db.exec('PRAGMA journal_mode = WAL;');
+    db.exec('PRAGMA foreign_keys = ON;');
+    initDatabase();
+  } catch (err) {
+    // Roll back to safety snapshot so the server always stays online
+    try {
+      for (const suffix of ['-wal', '-shm']) {
+        const sidecar = `${DB_PATH}${suffix}`;
+        if (fs.existsSync(sidecar)) fs.unlinkSync(sidecar);
+      }
+      fs.copyFileSync(safetyBackupPath, DB_PATH);
+      db = new DatabaseSync(DB_PATH);
+      db.exec('PRAGMA journal_mode = WAL;');
+      db.exec('PRAGMA foreign_keys = ON;');
+    } catch {
+      // ignore secondary recovery error
+    }
+    throw err;
+  }
+}
 
 export function hashPassword(password: string, salt?: string): string {
   const actualSalt = salt ?? crypto.randomBytes(16).toString('hex');

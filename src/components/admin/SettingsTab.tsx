@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import QRCode from 'qrcode';
 import {
   Banknote,
@@ -16,10 +16,11 @@ import {
   Shield,
   Store,
   Trash2,
+  Upload,
   Wifi,
   X,
 } from 'lucide-react';
-import { apiFetch, getAdminToken } from '../../lib/api';
+import { apiFetch, getAdminToken, setAdminToken } from '../../lib/api';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { NotificationBanner } from '../NotificationBanner';
 import type { CompanySettings, Department, PayFrequency } from '../../../server/types';
@@ -62,6 +63,11 @@ export function SettingsTab() {
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [downloadingBackup, setDownloadingBackup] = useState(false);
+  const [restoreFile, setRestoreFile] = useState<File | null>(null);
+  const [restorePwd, setRestorePwd] = useState('');
+  const [confirmRestoreOpen, setConfirmRestoreOpen] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const restoreInputRef = useRef<HTMLInputElement | null>(null);
   const [resetPwd, setResetPwd] = useState('');
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [resetting, setResetting] = useState(false);
@@ -218,6 +224,41 @@ export function SettingsTab() {
       setSysErr((err as Error).message);
     } finally {
       setDownloadingBackup(false);
+    }
+  };
+
+  const confirmRestoreBackup = async () => {
+    if (!restoreFile) return;
+    setConfirmRestoreOpen(false);
+    setRestoring(true);
+    setSysMsg('');
+    setSysErr('');
+    try {
+      const token = getAdminToken();
+      const buffer = await restoreFile.arrayBuffer();
+      const res = await fetch('/api/admin/system/restore', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          'X-Admin-Password': restorePwd,
+        },
+        body: buffer,
+      });
+      const data = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
+      if (!res.ok) {
+        throw new Error(data.error ?? `Restore failed (${res.status})`);
+      }
+      setSysMsg(data.message ?? 'Database restored. Reloading...');
+      setRestoreFile(null);
+      setRestorePwd('');
+      if (restoreInputRef.current) restoreInputRef.current.value = '';
+      setAdminToken(null);
+      window.setTimeout(() => window.location.reload(), 1600);
+    } catch (err) {
+      setSysErr((err as Error).message);
+    } finally {
+      setRestoring(false);
     }
   };
 
@@ -954,6 +995,75 @@ export function SettingsTab() {
                 </div>
               </div>
             )}
+
+            {/* Import / Restore Backup */}
+            <div className="border-t border-[var(--border)] pt-4 space-y-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Upload className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+                  <h4 className="text-xs font-bold uppercase tracking-wide text-[var(--ink-secondary)]">
+                    Restore from Backup (.db)
+                  </h4>
+                </div>
+                <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                  Upload a previously downloaded <span className="font-mono">.db</span> file to
+                  restore all employees, DTR logs, schedules, and payroll runs. A pre-restore
+                  safety snapshot is saved automatically first.
+                </p>
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!restoreFile || !restorePwd.trim()) return;
+                  setConfirmRestoreOpen(true);
+                }}
+                className="grid grid-cols-1 gap-3 sm:grid-cols-12 sm:items-end"
+              >
+                <div className="sm:col-span-5">
+                  <label
+                    htmlFor="sys-restore-file"
+                    className="block text-xs font-semibold text-[var(--ink-secondary)]"
+                  >
+                    Backup File (.db)
+                  </label>
+                  <input
+                    ref={restoreInputRef}
+                    id="sys-restore-file"
+                    type="file"
+                    accept=".db,application/x-sqlite3,application/octet-stream"
+                    onChange={(e) => setRestoreFile(e.target.files?.[0] ?? null)}
+                    className="hris-input mt-1 block w-full px-2.5 py-1.5 text-xs file:mr-2.5 file:rounded-md file:border-0 file:bg-[var(--surface-subtle)] file:px-2.5 file:py-1 file:text-xs file:font-semibold file:text-[var(--ink)] hover:file:bg-[var(--surface-hover)]"
+                  />
+                </div>
+                <div className="sm:col-span-4">
+                  <label
+                    htmlFor="sys-restore-pwd"
+                    className="block text-xs font-semibold text-[var(--ink-secondary)]"
+                  >
+                    Confirm Admin Password
+                  </label>
+                  <input
+                    id="sys-restore-pwd"
+                    type="password"
+                    value={restorePwd}
+                    onChange={(e) => setRestorePwd(e.target.value)}
+                    placeholder="Admin password"
+                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
+                  />
+                </div>
+                <div className="sm:col-span-3">
+                  <button
+                    type="submit"
+                    disabled={restoring || !restoreFile || !restorePwd.trim()}
+                    className="hris-btn-primary inline-flex w-full items-center justify-center gap-1.5 px-3.5 py-2 text-xs"
+                  >
+                    <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                    {restoring ? 'Restoring...' : 'Restore Backup'}
+                  </button>
+                </div>
+              </form>
+            </div>
           </div>
 
           {/* Production Reset (Clear Demo Data) */}
@@ -1010,6 +1120,21 @@ export function SettingsTab() {
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={confirmRestoreOpen}
+        variant="danger"
+        title="Restore Database from Backup?"
+        message={
+          restoreFile
+            ? `Replace the current live database with "${restoreFile.name}" (${(restoreFile.size / 1024).toFixed(1)} KB)? A safety snapshot of your current database will be saved in backups/ first, and you will be asked to sign in again.`
+            : ''
+        }
+        confirmLabel="Yes, Restore Backup"
+        loading={restoring}
+        onConfirm={confirmRestoreBackup}
+        onCancel={() => setConfirmRestoreOpen(false)}
+      />
 
       <ConfirmDialog
         open={confirmResetOpen}

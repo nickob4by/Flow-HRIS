@@ -11,6 +11,7 @@ import {
   hashPassword,
   hashPin,
   initDatabase,
+  restoreDatabaseFromFile,
   verifyPassword,
   verifyPinHash,
   withTransaction,
@@ -2463,6 +2464,59 @@ app.get('/api/admin/system/backup', requireAdmin, (_req: AuthedRequest, res: Res
   const filename = `flow-hris-backup-${toPhtDate()}.db`;
   res.download(DB_PATH, filename);
 });
+
+const SQLITE_HEADER = Buffer.from('SQLite format 3\0', 'utf8');
+
+app.post(
+  '/api/admin/system/restore',
+  requireAdmin,
+  express.raw({ type: 'application/octet-stream', limit: '50mb' }),
+  (req: AuthedRequest, res: Response) => {
+    const password = String(req.headers['x-admin-password'] ?? '').trim();
+    if (!password) {
+      res.status(400).json({ error: 'Enter your Admin password to confirm restore.' });
+      return;
+    }
+
+    const admin = db
+      .prepare('SELECT id, password_hash FROM admins WHERE id = ?')
+      .get(req.admin!.adminId) as { id: number; password_hash: string } | undefined;
+
+    if (!admin || !verifyPassword(password, admin.password_hash)) {
+      res.status(401).json({ error: 'Incorrect Admin password.' });
+      return;
+    }
+
+    const body = req.body;
+    if (!Buffer.isBuffer(body) || body.length < 100 || !body.subarray(0, 16).equals(SQLITE_HEADER)) {
+      res.status(400).json({ error: 'Invalid file. Please upload a valid FLOW HRIS .db backup file.' });
+      return;
+    }
+
+    const tmpPath = path.join(path.dirname(DB_PATH), `_restore_tmp_${Date.now()}.db`);
+    const safetyBackupName = `hris_pre_restore_${toPhtDate()}_${Date.now()}.db`;
+    const safetyBackupPath = path.join(BACKUPS_DIR, safetyBackupName);
+
+    try {
+      fs.writeFileSync(tmpPath, body);
+      restoreDatabaseFromFile(tmpPath, safetyBackupPath);
+      sessions.clear();
+      res.json({
+        ok: true,
+        backup_file: safetyBackupName,
+        message: `Database restored successfully. A safety backup (${safetyBackupName}) was saved in backups/. Please sign in again.`,
+      });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message || 'Failed to restore backup.' });
+    } finally {
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore temp cleanup error
+      }
+    }
+  }
+);
 
 app.post('/api/admin/system/reset-demo', requireAdmin, (req: AuthedRequest, res: Response) => {
   const { password } = req.body as { password?: string };
