@@ -185,6 +185,13 @@ const MIGRATIONS: Migration[] = [
       ensureColumn('payroll_items', 'paid_leave_days', 'REAL NOT NULL DEFAULT 0');
     },
   },
+  {
+    version: 4,
+    name: 'employees_rest_days_per_week',
+    up: () => {
+      ensureColumn('employees', 'rest_days_per_week', 'INTEGER NOT NULL DEFAULT 1');
+    },
+  },
 ];
 
 function runMigrations(): void {
@@ -272,6 +279,7 @@ export function initDatabase(): void {
       pay_basis TEXT NOT NULL DEFAULT 'daily',
       base_rate REAL NOT NULL,
       allowance_per_cutoff REAL NOT NULL DEFAULT 0,
+      rest_days_per_week INTEGER NOT NULL DEFAULT 1,
       shift_start TEXT NOT NULL DEFAULT '09:00',
       shift_end TEXT NOT NULL DEFAULT '18:00',
       sss_no TEXT NOT NULL DEFAULT '',

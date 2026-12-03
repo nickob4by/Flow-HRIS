@@ -1105,10 +1105,10 @@ app.post('/api/admin/employees', requireAdmin, (req: AuthedRequest, res: Respons
         `
         INSERT INTO employees (
           employee_code, full_name, department, position, employment_status,
-          hire_date, pay_basis, base_rate, allowance_per_cutoff,
+          hire_date, pay_basis, base_rate, allowance_per_cutoff, rest_days_per_week,
           shift_start, shift_end, sss_no, philhealth_no, pagibig_no, tin_no,
           email, phone, vl_credits, sl_credits, sil_credits, kiosk_pin, is_active
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `
       )
       .run(
@@ -1121,6 +1121,7 @@ app.post('/api/admin/employees', requireAdmin, (req: AuthedRequest, res: Respons
         b.pay_basis ?? 'daily',
         Number(b.base_rate),
         Number(b.allowance_per_cutoff ?? 0),
+        Number(b.rest_days_per_week) === 2 ? 2 : 1,
         b.shift_start ?? '09:00',
         b.shift_end ?? '18:00',
         b.sss_no ?? '',
@@ -1174,7 +1175,7 @@ app.put('/api/admin/employees/:id', requireAdmin, (req: AuthedRequest, res: Resp
       UPDATE employees SET
         employee_code = ?, full_name = ?, department = ?, position = ?,
         employment_status = ?, hire_date = ?, pay_basis = ?, base_rate = ?,
-        allowance_per_cutoff = ?, shift_start = ?, shift_end = ?,
+        allowance_per_cutoff = ?, rest_days_per_week = ?, shift_start = ?, shift_end = ?,
         sss_no = ?, philhealth_no = ?, pagibig_no = ?, tin_no = ?,
         email = ?, phone = ?, vl_credits = ?, sl_credits = ?, sil_credits = ?,
         kiosk_pin = ?, is_active = ?
@@ -1190,6 +1191,7 @@ app.put('/api/admin/employees/:id', requireAdmin, (req: AuthedRequest, res: Resp
       b.pay_basis ?? 'daily',
       Number(b.base_rate ?? 0),
       Number(b.allowance_per_cutoff ?? 0),
+      Number(b.rest_days_per_week) === 2 ? 2 : 1,
       b.shift_start ?? '09:00',
       b.shift_end ?? '18:00',
       b.sss_no ?? '',

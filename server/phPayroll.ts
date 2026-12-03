@@ -322,7 +322,14 @@ export function computeEmployeePayroll(
   }
 
   const stdHours = settings.standard_hours_per_day || 8;
-  const workDaysPerMonth = settings.working_days_per_month || 22;
+  // Per-employee rest days/week: 1 day off = 6-day workweek (26 days/mo), 2 days off = 5-day workweek (22 days/mo)
+  const restDaysPerWeek = employee.rest_days_per_week === 2 ? 2 : employee.rest_days_per_week === 1 ? 1 : null;
+  const workDaysPerMonth =
+    restDaysPerWeek === 2
+      ? 22
+      : restDaysPerWeek === 1
+        ? 26
+        : settings.working_days_per_month || 22;
 
   // Derive daily & hourly rates
   const dailyRate =
@@ -436,10 +443,11 @@ export function computeEmployeePayroll(
         holidayByDate.get(s.work_date)?.holiday_type !== 'regular'
     ).length;
   } else if (period && period.end > todayPht) {
-    // Mid-cutoff without schedules: count elapsed Mon–Sat days up to today (capped at fullPeriodWorkdays)
+    // Mid-cutoff without schedules: count elapsed workdays up to today based on restDaysPerWeek
     const elapsedDates = expandIsoDateRange(period.start, effectiveEnd).filter((d) => {
       const dow = new Date(`${d}T00:00:00Z`).getUTCDay();
-      return dow !== 0 && holidayByDate.get(d)?.holiday_type !== 'regular';
+      const isWeekend = restDaysPerWeek === 2 ? dow === 0 || dow === 6 : dow === 0;
+      return !isWeekend && holidayByDate.get(d)?.holiday_type !== 'regular';
     });
     expectedWorkdays = Math.min(fullPeriodWorkdays, elapsedDates.length);
   } else {

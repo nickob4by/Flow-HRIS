@@ -39,6 +39,7 @@ export interface Employee {
   pay_basis: PayBasis;
   base_rate: number;
   allowance_per_cutoff: number;
+  rest_days_per_week?: number; // 1 (26 workdays/mo) or 2 (22 workdays/mo)
   shift_start: string; // HH:MM
   shift_end: string; // HH:MM
   sss_no: string;

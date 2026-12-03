@@ -460,19 +460,6 @@ export function SettingsTab() {
             </div>
             <div>
               <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
-                Work Days / Month
-              </label>
-              <input
-                type="number"
-                value={settings.working_days_per_month}
-                onChange={(e) =>
-                  setSettings({ ...settings, working_days_per_month: Number(e.target.value) })
-                }
-                className="hris-input mt-1 w-full px-3 py-2 text-sm"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
                 Late Grace (mins)
               </label>
               <input

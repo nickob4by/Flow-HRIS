@@ -15,6 +15,7 @@ const EMPTY_FORM = {
   pay_basis: 'daily' as PayBasis,
   base_rate: '645',
   allowance_per_cutoff: '500',
+  rest_days_per_week: 1,
   shift_start: '09:00',
   shift_end: '18:00',
   sss_no: '',
@@ -106,6 +107,7 @@ export function EmployeesTab() {
       pay_basis: emp.pay_basis,
       base_rate: String(emp.base_rate),
       allowance_per_cutoff: String(emp.allowance_per_cutoff),
+      rest_days_per_week: emp.rest_days_per_week === 2 ? 2 : 1,
       shift_start: emp.shift_start,
       shift_end: emp.shift_end,
       sss_no: emp.sss_no,
@@ -259,7 +261,8 @@ export function EmployeesTab() {
                   <td className="px-4 py-3.5">
                     <p className="font-semibold text-[var(--ink)]">{emp.full_name}</p>
                     <p className="text-xs text-[var(--ink-muted)]">
-                      <span className="font-mono">{emp.employee_code}</span> · {emp.employment_status}
+                      <span className="font-mono">{emp.employee_code}</span> · {emp.employment_status} ·{' '}
+                      {emp.rest_days_per_week === 2 ? '2d off/wk' : '1d off/wk'}
                     </p>
                   </td>
                   <td className="px-4 py-3.5">
@@ -463,7 +466,22 @@ export function EmployeesTab() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                    Rest Days / Week
+                  </label>
+                  <select
+                    value={form.rest_days_per_week}
+                    onChange={(e) =>
+                      setForm({ ...form, rest_days_per_week: Number(e.target.value) === 2 ? 2 : 1 })
+                    }
+                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
+                  >
+                    <option value={1}>1 Rest Day / wk (26 days/mo)</option>
+                    <option value={2}>2 Rest Days / wk (22 days/mo)</option>
+                  </select>
+                </div>
                 <div>
                   <label className="block text-xs font-semibold text-[var(--ink-secondary)]">Hire Date</label>
                   <input
