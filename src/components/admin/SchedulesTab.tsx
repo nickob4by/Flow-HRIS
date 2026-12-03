@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
+  Check,
   ChevronLeft,
   ChevronRight,
   Copy,
   Download,
+  Edit2,
   Image as ImageIcon,
   Plus,
   Printer,
@@ -110,13 +112,15 @@ export function SchedulesTab() {
     date: string;
     existing: ShiftSchedule | null;
   } | null>(null);
-  const [customLabel, setCustomLabel] = useState('Custom Shift');
-  const [customStart, setCustomStart] = useState('09:00');
-  const [customEnd, setCustomEnd] = useState('18:00');
-  const [customColor, setCustomColor] = useState('info');
 
-  // Manage presets modal
+  // Shift Settings modal (edit Opening/Mid/Closing times & add custom shift templates)
   const [presetsOpen, setPresetsOpen] = useState(false);
+  const [editingPresetId, setEditingPresetId] = useState<number | null>(null);
+  const [editPresetName, setEditPresetName] = useState('');
+  const [editPresetStart, setEditPresetStart] = useState('09:00');
+  const [editPresetEnd, setEditPresetEnd] = useState('18:00');
+  const [editPresetRest, setEditPresetRest] = useState(false);
+  const [editPresetColor, setEditPresetColor] = useState('info');
   const [newPresetName, setNewPresetName] = useState('');
   const [newPresetStart, setNewPresetStart] = useState('10:00');
   const [newPresetEnd, setNewPresetEnd] = useState('19:00');
@@ -186,10 +190,6 @@ export function SchedulesTab() {
   const openCellEditor = (emp: ScheduleEmployee, date: string) => {
     const existing = scheduleMap.get(`${emp.id}::${date}`) ?? null;
     setActiveCell({ emp, date, existing });
-    setCustomLabel(existing && !existing.is_rest_day ? existing.label : 'Custom Shift');
-    setCustomStart(existing?.shift_start || emp.shift_start || '09:00');
-    setCustomEnd(existing?.shift_end || emp.shift_end || '18:00');
-    setCustomColor(existing?.color || 'info');
   };
 
   const assignPreset = async (preset: ShiftPreset) => {
@@ -205,26 +205,6 @@ export function SchedulesTab() {
         shift_end: preset.shift_end,
         is_rest_day: preset.is_rest_day,
         color: preset.color,
-      }),
-    });
-    setActiveCell(null);
-    load();
-  };
-
-  const assignCustom = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!activeCell) return;
-    await apiFetch('/api/admin/schedules', {
-      method: 'PUT',
-      auth: true,
-      body: JSON.stringify({
-        employee_id: activeCell.emp.id,
-        work_date: activeCell.date,
-        label: customLabel.trim() || 'Custom',
-        shift_start: customStart,
-        shift_end: customEnd,
-        is_rest_day: 0,
-        color: customColor,
       }),
     });
     setActiveCell(null);
@@ -317,8 +297,44 @@ export function SchedulesTab() {
     load();
   };
 
+  const startEditPreset = (p: ShiftPreset) => {
+    setEditingPresetId(p.id);
+    setEditPresetName(p.name);
+    setEditPresetStart(p.shift_start || '09:00');
+    setEditPresetEnd(p.shift_end || '18:00');
+    setEditPresetRest(Boolean(p.is_rest_day));
+    setEditPresetColor(p.color || 'info');
+  };
+
+  const handleSaveEditPreset = async (e: FormEvent) => {
+    e.preventDefault();
+    if (editingPresetId === null || !editPresetName.trim()) return;
+    const res = await apiFetch<{ preset: ShiftPreset; synced_upcoming: number }>(
+      `/api/admin/shift-presets/${editingPresetId}`,
+      {
+        method: 'PUT',
+        auth: true,
+        body: JSON.stringify({
+          name: editPresetName.trim(),
+          shift_start: editPresetRest ? '' : editPresetStart,
+          shift_end: editPresetRest ? '' : editPresetEnd,
+          is_rest_day: editPresetRest ? 1 : 0,
+          color: editPresetRest ? 'muted' : editPresetColor,
+        }),
+      }
+    );
+    setEditingPresetId(null);
+    setNotice(
+      res.synced_upcoming > 0
+        ? `Updated "${res.preset.name}" and synced ${res.synced_upcoming} upcoming shift${res.synced_upcoming === 1 ? '' : 's'}.`
+        : `Updated "${res.preset.name}" shift template.`
+    );
+    load();
+  };
+
   const handleDeletePreset = async (id: number) => {
     await apiFetch(`/api/admin/shift-presets/${id}`, { method: 'DELETE', auth: true });
+    if (editingPresetId === id) setEditingPresetId(null);
     load();
   };
 
@@ -643,11 +659,14 @@ export function SchedulesTab() {
           </button>
           <button
             type="button"
-            onClick={() => setPresetsOpen(true)}
+            onClick={() => {
+              setEditingPresetId(null);
+              setPresetsOpen(true);
+            }}
             className="hris-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
           >
             <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
-            Shift Presets
+            Shift Settings
           </button>
         </div>
       </div>
@@ -779,21 +798,27 @@ export function SchedulesTab() {
         </table>
       </div>
 
-      {/* Cell Shift Assignment Modal */}
+      {/* Cell Shift Assignment Modal (1-Click Premade Options) */}
       {activeCell && (
         <div
           role="dialog"
           aria-modal="true"
           aria-labelledby="assign-shift-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[3px]"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setActiveCell(null);
+          }}
         >
-          <div className="hris-panel w-full max-w-md p-6 shadow-2xl space-y-5">
-            <div className="flex items-start justify-between border-b border-[var(--border)] pb-3">
+          <div className="hris-panel kiosk-fade-up w-full max-w-md overflow-hidden shadow-[0_24px_60px_-16px_rgba(17,17,19,0.28)]">
+            <div className="flex items-start justify-between border-b border-[var(--border)] px-6 pt-5 pb-4">
               <div>
-                <h3 id="assign-shift-title" className="text-base font-bold text-[var(--ink)]">
+                <h3
+                  id="assign-shift-title"
+                  className="text-base font-semibold tracking-[-0.02em] text-[var(--ink)]"
+                >
                   Assign Shift
                 </h3>
-                <p className="text-xs text-[var(--ink-muted)]">
+                <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
                   {activeCell.emp.full_name} ·{' '}
                   <span className="font-mono">{activeCell.date}</span>
                 </p>
@@ -802,76 +827,44 @@ export function SchedulesTab() {
                 type="button"
                 onClick={() => setActiveCell(null)}
                 aria-label="Close shift modal"
-                className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)]"
+                className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
 
-            <div>
-              <p className="text-xs font-semibold text-[var(--ink-secondary)] mb-2">
-                Quick Presets (1-click assign)
-              </p>
-              <div className="grid grid-cols-2 gap-2">
-                {presets.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => assignPreset(p)}
-                    className={`rounded-lg border px-3 py-2.5 text-left text-xs transition hover:brightness-95 ${cellStyles(
-                      p.color,
-                      p.is_rest_day
-                    )}`}
-                  >
-                    <p className="font-bold">{p.name}</p>
-                    <p className="mt-0.5 font-mono text-[11px] opacity-85">
-                      {p.is_rest_day
-                        ? 'Rest Day (DOLE 130% if worked)'
-                        : `${formatTime12(p.shift_start)}–${formatTime12(p.shift_end)}`}
-                    </p>
-                  </button>
-                ))}
+            <div className="p-6">
+              <div className="grid grid-cols-2 gap-2.5">
+                {presets.map((p) => {
+                  const isSelected = activeCell.existing?.label === p.name;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => assignPreset(p)}
+                      className={`relative rounded-xl border px-3.5 py-3 text-left text-xs transition hover:brightness-95 ${cellStyles(
+                        p.color,
+                        p.is_rest_day
+                      )} ${isSelected ? 'ring-2 ring-[var(--accent)] ring-offset-1' : ''}`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <p className="font-bold">{p.name}</p>
+                        {isSelected && <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
+                      </div>
+                      <p className="mt-0.5 font-mono text-[11px] opacity-85">
+                        {p.is_rest_day
+                          ? 'Rest Day (DOLE 130% if worked)'
+                          : `${formatTime12(p.shift_start)}–${formatTime12(p.shift_end)}`}
+                      </p>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
-            <form
-              onSubmit={assignCustom}
-              className="space-y-3 border-t border-[var(--border)] pt-4"
-            >
-              <p className="text-xs font-semibold text-[var(--ink-secondary)]">
-                Or Set Custom Time
-              </p>
-              <div className="grid grid-cols-2 gap-2.5">
-                <div className="col-span-2">
-                  <label className="block text-xs text-[var(--ink-muted)]">Label</label>
-                  <input
-                    value={customLabel}
-                    onChange={(e) => setCustomLabel(e.target.value)}
-                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs text-[var(--ink-muted)]">Start</label>
-                  <input
-                    type="time"
-                    value={customStart}
-                    onChange={(e) => setCustomStart(e.target.value)}
-                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs text-[var(--ink-muted)]">End</label>
-                  <input
-                    type="time"
-                    value={customEnd}
-                    onChange={(e) => setCustomEnd(e.target.value)}
-                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
-                  />
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between pt-2">
-                {activeCell.existing ? (
+            <div className="flex items-center justify-between border-t border-[var(--border)] bg-[var(--surface-subtle)]/65 px-6 py-3.5">
+              <div className="flex items-center gap-3">
+                {activeCell.existing && (
                   <button
                     type="button"
                     onClick={clearCell}
@@ -879,137 +872,276 @@ export function SchedulesTab() {
                   >
                     Clear Cell
                   </button>
-                ) : (
-                  <span />
                 )}
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setActiveCell(null)}
-                    className="hris-btn-secondary px-3.5 py-2 text-xs"
-                  >
-                    Cancel
-                  </button>
-                  <button type="submit" className="hris-btn-primary px-4 py-2 text-xs">
-                    Save Custom Shift
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveCell(null);
+                    setEditingPresetId(null);
+                    setPresetsOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink-secondary)] hover:text-[var(--ink)] hover:underline"
+                >
+                  <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  Edit Shift Times
+                </button>
               </div>
-            </form>
+              <button
+                type="button"
+                onClick={() => setActiveCell(null)}
+                className="hris-btn-secondary px-3.5 py-1.5 text-xs"
+              >
+                Cancel
+              </button>
+            </div>
           </div>
         </div>
       )}
 
-      {/* Manage Shift Presets Modal */}
+      {/* Shift Settings Modal (Edit Opening/Mid/Closing & Add Custom Shift Templates) */}
       {presetsOpen && (
         <div
           role="dialog"
           aria-modal="true"
           aria-labelledby="presets-modal-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[3px]"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) {
+              setEditingPresetId(null);
+              setPresetsOpen(false);
+            }
+          }}
         >
-          <div className="hris-panel max-h-[88vh] w-full max-w-lg overflow-y-auto p-6 shadow-2xl space-y-5">
-            <div className="flex items-center justify-between border-b border-[var(--border)] pb-3">
-              <h3 id="presets-modal-title" className="text-base font-bold text-[var(--ink)]">
-                Manage Shift Presets
-              </h3>
+          <div className="hris-panel kiosk-fade-up flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden shadow-[0_24px_60px_-16px_rgba(17,17,19,0.28)]">
+            <div className="flex items-start justify-between border-b border-[var(--border)] px-6 pt-5 pb-4">
+              <div>
+                <h3
+                  id="presets-modal-title"
+                  className="text-base font-semibold tracking-[-0.02em] text-[var(--ink)]"
+                >
+                  Shift Settings
+                </h3>
+                <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                  Set times for Opening, Mid, Closing, or custom shifts. Editing a shift updates upcoming schedules automatically.
+                </p>
+              </div>
               <button
                 type="button"
-                onClick={() => setPresetsOpen(false)}
-                aria-label="Close presets modal"
-                className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)]"
+                onClick={() => {
+                  setEditingPresetId(null);
+                  setPresetsOpen(false);
+                }}
+                aria-label="Close shift settings modal"
+                className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
 
-            <div className="divide-y divide-[var(--border)] rounded-lg border border-[var(--border)]">
-              {presets.map((p) => (
-                <div key={p.id} className="flex items-center justify-between px-3.5 py-2.5 text-sm">
-                  <div>
-                    <p className="font-semibold text-[var(--ink)]">{p.name}</p>
-                    <p className="font-mono text-xs text-[var(--ink-muted)]">
-                      {p.is_rest_day ? 'Rest Day / OFF' : `${p.shift_start} – ${p.shift_end}`}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleDeletePreset(p.id)}
-                    aria-label={`Delete ${p.name}`}
-                    className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
-                  >
-                    <Trash2 className="h-4 w-4" aria-hidden="true" />
-                  </button>
-                </div>
-              ))}
-            </div>
+            <div className="flex-1 space-y-5 overflow-y-auto p-6">
+              <div className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)]">
+                {presets.map((p) => {
+                  const isEditing = editingPresetId === p.id;
+                  if (isEditing) {
+                    return (
+                      <form
+                        key={p.id}
+                        onSubmit={handleSaveEditPreset}
+                        className="space-y-3 bg-[var(--surface-subtle)]/55 p-4"
+                      >
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <div className="col-span-2">
+                            <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                              Shift Name
+                            </label>
+                            <input
+                              required
+                              autoFocus
+                              value={editPresetName}
+                              onChange={(e) => setEditPresetName(e.target.value)}
+                              className="hris-input mt-1 w-full px-3 py-1.5 text-sm"
+                            />
+                          </div>
+                          {!editPresetRest && (
+                            <>
+                              <div>
+                                <label className="block text-xs text-[var(--ink-muted)]">Start</label>
+                                <input
+                                  type="time"
+                                  value={editPresetStart}
+                                  onChange={(e) => setEditPresetStart(e.target.value)}
+                                  className="hris-input mt-1 w-full px-3 py-1.5 text-sm"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-xs text-[var(--ink-muted)]">End</label>
+                                <input
+                                  type="time"
+                                  value={editPresetEnd}
+                                  onChange={(e) => setEditPresetEnd(e.target.value)}
+                                  className="hris-input mt-1 w-full px-3 py-1.5 text-sm"
+                                />
+                              </div>
+                            </>
+                          )}
+                          <div>
+                            <label className="block text-xs text-[var(--ink-muted)]">Color Tag</label>
+                            <select
+                              value={editPresetColor}
+                              onChange={(e) => setEditPresetColor(e.target.value)}
+                              className="hris-input mt-1 w-full px-3 py-1.5 text-xs"
+                            >
+                              <option value="ok">Green (Opening)</option>
+                              <option value="info">Blue (Mid)</option>
+                              <option value="accent">Terracotta (Closing)</option>
+                              <option value="warn">Amber (Prep/Peak)</option>
+                              <option value="muted">Neutral (OFF)</option>
+                            </select>
+                          </div>
+                          <label className="flex items-center gap-2 self-end pb-1.5 text-xs font-medium text-[var(--ink-secondary)]">
+                            <input
+                              type="checkbox"
+                              checked={editPresetRest}
+                              onChange={(e) => setEditPresetRest(e.target.checked)}
+                              className="h-4 w-4 rounded accent-[var(--accent)]"
+                            />
+                            Rest Day / OFF
+                          </label>
+                        </div>
+                        <div className="flex justify-end gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => setEditingPresetId(null)}
+                            className="hris-btn-secondary px-3 py-1.5 text-xs"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="submit"
+                            className="hris-btn-primary inline-flex items-center gap-1 px-3.5 py-1.5 text-xs"
+                          >
+                            <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                            Save Shift
+                          </button>
+                        </div>
+                      </form>
+                    );
+                  }
 
-            <form onSubmit={handleAddPreset} className="space-y-3 border-t border-[var(--border)] pt-4">
-              <p className="text-xs font-semibold text-[var(--ink-secondary)]">Add New Preset</p>
-              <div className="grid grid-cols-2 gap-2.5">
-                <div className="col-span-2">
-                  <input
-                    required
-                    value={newPresetName}
-                    onChange={(e) => setNewPresetName(e.target.value)}
-                    placeholder="Preset name (e.g. Graveyard, Split Shift)"
-                    className="hris-input w-full px-3 py-2 text-sm"
-                  />
-                </div>
-                {!newPresetRest && (
-                  <>
-                    <div>
-                      <label className="block text-xs text-[var(--ink-muted)]">Start</label>
-                      <input
-                        type="time"
-                        value={newPresetStart}
-                        onChange={(e) => setNewPresetStart(e.target.value)}
-                        className="hris-input mt-1 w-full px-3 py-2 text-sm"
-                      />
+                  return (
+                    <div
+                      key={p.id}
+                      className="flex items-center justify-between gap-3 px-4 py-3 text-sm"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span
+                          className={`inline-block h-2.5 w-2.5 shrink-0 rounded-full border ${cellStyles(
+                            p.color,
+                            p.is_rest_day
+                          )}`}
+                          aria-hidden="true"
+                        />
+                        <div className="min-w-0">
+                          <p className="font-semibold text-[var(--ink)] truncate">{p.name}</p>
+                          <p className="font-mono text-xs text-[var(--ink-muted)]">
+                            {p.is_rest_day
+                              ? 'Rest Day / OFF (DOLE 130% if worked)'
+                              : `${formatTime12(p.shift_start)} – ${formatTime12(p.shift_end)}`}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => startEditPreset(p)}
+                          aria-label={`Edit ${p.name}`}
+                          className="rounded-lg p-1.5 text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]"
+                        >
+                          <Edit2 className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeletePreset(p.id)}
+                          aria-label={`Delete ${p.name}`}
+                          className="rounded-lg p-1.5 text-[var(--ink-muted)] transition hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+                        >
+                          <Trash2 className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      </div>
                     </div>
-                    <div>
-                      <label className="block text-xs text-[var(--ink-muted)]">End</label>
-                      <input
-                        type="time"
-                        value={newPresetEnd}
-                        onChange={(e) => setNewPresetEnd(e.target.value)}
-                        className="hris-input mt-1 w-full px-3 py-2 text-sm"
-                      />
-                    </div>
-                  </>
-                )}
-                <div>
-                  <label className="block text-xs text-[var(--ink-muted)]">Color Tag</label>
-                  <select
-                    value={newPresetColor}
-                    onChange={(e) => setNewPresetColor(e.target.value)}
-                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
-                  >
-                    <option value="ok">Green (Opening)</option>
-                    <option value="info">Blue (Mid)</option>
-                    <option value="accent">Terracotta (Closing)</option>
-                    <option value="warn">Amber (Prep/Peak)</option>
-                    <option value="muted">Neutral (OFF)</option>
-                  </select>
-                </div>
-                <label className="flex items-center gap-2 self-end pb-2 text-xs font-medium text-[var(--ink-secondary)]">
-                  <input
-                    type="checkbox"
-                    checked={newPresetRest}
-                    onChange={(e) => setNewPresetRest(e.target.checked)}
-                    className="h-4 w-4 rounded accent-[var(--accent)]"
-                  />
-                  Mark as Rest Day
-                </label>
+                  );
+                })}
               </div>
-              <button
-                type="submit"
-                className="hris-btn-primary inline-flex w-full items-center justify-center gap-1.5 py-2 text-sm"
-              >
-                <Plus className="h-4 w-4" aria-hidden="true" />
-                Add Preset
-              </button>
-            </form>
+
+              <form onSubmit={handleAddPreset} className="space-y-3 border-t border-[var(--border)] pt-4">
+                <p className="text-xs font-semibold text-[var(--ink-secondary)]">
+                  Add Custom Shift Option
+                </p>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="col-span-2">
+                    <input
+                      required
+                      value={newPresetName}
+                      onChange={(e) => setNewPresetName(e.target.value)}
+                      placeholder="Shift name (e.g. Graveyard, Split Shift, Event)"
+                      className="hris-input w-full px-3 py-2 text-sm"
+                    />
+                  </div>
+                  {!newPresetRest && (
+                    <>
+                      <div>
+                        <label className="block text-xs text-[var(--ink-muted)]">Start</label>
+                        <input
+                          type="time"
+                          value={newPresetStart}
+                          onChange={(e) => setNewPresetStart(e.target.value)}
+                          className="hris-input mt-1 w-full px-3 py-2 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs text-[var(--ink-muted)]">End</label>
+                        <input
+                          type="time"
+                          value={newPresetEnd}
+                          onChange={(e) => setNewPresetEnd(e.target.value)}
+                          className="hris-input mt-1 w-full px-3 py-2 text-sm"
+                        />
+                      </div>
+                    </>
+                  )}
+                  <div>
+                    <label className="block text-xs text-[var(--ink-muted)]">Color Tag</label>
+                    <select
+                      value={newPresetColor}
+                      onChange={(e) => setNewPresetColor(e.target.value)}
+                      className="hris-input mt-1 w-full px-3 py-2 text-sm"
+                    >
+                      <option value="ok">Green (Opening)</option>
+                      <option value="info">Blue (Mid)</option>
+                      <option value="accent">Terracotta (Closing)</option>
+                      <option value="warn">Amber (Prep/Peak)</option>
+                      <option value="muted">Neutral (OFF)</option>
+                    </select>
+                  </div>
+                  <label className="flex items-center gap-2 self-end pb-2 text-xs font-medium text-[var(--ink-secondary)]">
+                    <input
+                      type="checkbox"
+                      checked={newPresetRest}
+                      onChange={(e) => setNewPresetRest(e.target.checked)}
+                      className="h-4 w-4 rounded accent-[var(--accent)]"
+                    />
+                    Mark as Rest Day
+                  </label>
+                </div>
+                <button
+                  type="submit"
+                  className="hris-btn-primary inline-flex w-full items-center justify-center gap-1.5 py-2 text-sm"
+                >
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                  Add Shift Option
+                </button>
+              </form>
+            </div>
           </div>
         </div>
       )}

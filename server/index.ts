@@ -2178,19 +2178,40 @@ app.put('/api/admin/shift-presets/:id', requireAdmin, (req: AuthedRequest, res: 
     res.status(400).json({ error: 'Preset name is required.' });
     return;
   }
+  const existing = db.prepare('SELECT * FROM shift_presets WHERE id = ?').get(id) as
+    | ShiftPreset
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Shift template not found.' });
+    return;
+  }
+
+  const nextName = name.trim();
+  const nextRest = is_rest_day ? 1 : 0;
+  const nextStart = nextRest ? '' : shift_start ?? '09:00';
+  const nextEnd = nextRest ? '' : shift_end ?? '18:00';
+  const nextColor = nextRest ? 'muted' : color ?? 'info';
+  const today = toPhtDate();
+
   try {
-    db.prepare(
-      'UPDATE shift_presets SET name = ?, shift_start = ?, shift_end = ?, is_rest_day = ?, color = ? WHERE id = ?'
-    ).run(
-      name.trim(),
-      is_rest_day ? '' : shift_start ?? '09:00',
-      is_rest_day ? '' : shift_end ?? '18:00',
-      is_rest_day ? 1 : 0,
-      color ?? 'info',
-      id
-    );
+    const syncedUpcoming = withTransaction(() => {
+      db.prepare(
+        'UPDATE shift_presets SET name = ?, shift_start = ?, shift_end = ?, is_rest_day = ?, color = ? WHERE id = ?'
+      ).run(nextName, nextStart, nextEnd, nextRest, nextColor, id);
+
+      // Sync today & upcoming shift assignments that used this template (keeps past DTR untouched)
+      const syncInfo = db
+        .prepare(
+          `UPDATE shift_schedules
+           SET label = ?, shift_start = ?, shift_end = ?, is_rest_day = ?, color = ?
+           WHERE label = ? AND work_date >= ?`
+        )
+        .run(nextName, nextStart, nextEnd, nextRest, nextColor, existing.name, today);
+
+      return Number(syncInfo.changes ?? 0);
+    });
     const updated = db.prepare('SELECT * FROM shift_presets WHERE id = ?').get(id);
-    res.json({ preset: updated });
+    res.json({ preset: updated, synced_upcoming: syncedUpcoming });
   } catch (err) {
     res.status(400).json({ error: (err as Error).message });
   }
