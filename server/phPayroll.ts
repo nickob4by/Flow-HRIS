@@ -3,10 +3,24 @@ import type {
   CompanySettings,
   Employee,
   Holiday,
+  LeaveRequest,
   OvertimeRequest,
   PayFrequency,
   ShiftSchedule,
 } from './types.ts';
+
+const PAID_LEAVE_TYPES = new Set(['VL', 'SL', 'SIL']);
+
+function expandIsoDateRange(start: string, end: string): string[] {
+  const startMs = Date.parse(`${start}T00:00:00Z`);
+  const endMs = Date.parse(`${end}T00:00:00Z`);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) return [];
+  const dates: string[] = [];
+  for (let ms = startMs; ms <= endMs && dates.length < 62; ms += 86400000) {
+    dates.push(new Date(ms).toISOString().slice(0, 10));
+  }
+  return dates;
+}
 
 const PHT_OFFSET_MS = 8 * 60 * 60 * 1000;
 
@@ -256,6 +270,8 @@ export interface ComputedPayrollLine {
   pay_basis: Employee['pay_basis'];
   base_rate: number;
   days_worked: number;
+  absent_days: number;
+  paid_leave_days: number;
   regular_hours: number;
   overtime_hours: number;
   night_diff_hours: number;
@@ -286,7 +302,9 @@ export function computeEmployeePayroll(
   holidays: Holiday[],
   settings: CompanySettings,
   schedules: ShiftSchedule[] = [],
-  approvedOvertime: OvertimeRequest[] = []
+  approvedOvertime: OvertimeRequest[] = [],
+  approvedLeaves: LeaveRequest[] = [],
+  period?: { start: string; end: string }
 ): ComputedPayrollLine {
   const holidayByDate = new Map<string, Holiday>();
   for (const h of holidays) {
@@ -325,10 +343,12 @@ export function computeEmployeePayroll(
   let lateMinutes = 0;
   let undertimeMinutes = 0;
   let holidayPay = 0;
+  const workedDates = new Set<string>();
 
   for (const log of logs) {
     if (!log.time_in || !log.time_out) continue;
     daysWorked += 1;
+    workedDates.add(log.work_date);
     regularHours += log.regular_hours;
     const paidOtForDay = settings.require_approved_ot
       ? Math.min(log.overtime_hours, approvedOtByDate.get(log.work_date) ?? 0)
@@ -371,24 +391,84 @@ export function computeEmployeePayroll(
         ? 1
         : 2;
 
-  // Do not pay base salary or cutoff allowance if an employee had zero completed workdays in the cutoff
+  // Compute Approved Paid Leave days (VL / SL / SIL) falling inside this cutoff
+  const paidLeaveDates = new Set<string>();
+  for (const leave of approvedLeaves) {
+    if (leave.status !== 'approved' || !PAID_LEAVE_TYPES.has(leave.leave_type)) continue;
+    const rangeStart = period && leave.start_date < period.start ? period.start : leave.start_date;
+    const rangeEnd = period && leave.end_date > period.end ? period.end : leave.end_date;
+    for (const d of expandIsoDateRange(rangeStart, rangeEnd)) {
+      if (workedDates.has(d)) continue;
+      if (scheduleByDate.get(d)?.is_rest_day) continue;
+      if (holidayByDate.get(d)?.holiday_type === 'regular') continue;
+      paidLeaveDates.add(d);
+    }
+  }
+  const paidLeaveDays = paidLeaveDates.size;
+
+  // Expected scheduled workdays in this cutoff (excluding Rest Days & Regular Holidays)
+  const unworkedRegularHolidays = holidays.filter(
+    (h) => h.holiday_type === 'regular' && !workedDates.has(h.holiday_date)
+  );
+  let expectedWorkdays: number;
+  if (schedules.length > 0) {
+    expectedWorkdays = schedules.filter(
+      (s) => !s.is_rest_day && holidayByDate.get(s.work_date)?.holiday_type !== 'regular'
+    ).length;
+  } else {
+    expectedWorkdays = Math.max(
+      0,
+      Math.round(workDaysPerMonth / periodDivisor) - unworkedRegularHolidays.length
+    );
+  }
+
+  const effectivePaidDays = daysWorked + paidLeaveDays;
+
+  // DOLE 100% Unworked Regular Holiday pay for Daily-Rated employees (if active in cutoff)
+  if (employee.pay_basis === 'daily' && effectivePaidDays > 0) {
+    for (const _h of unworkedRegularHolidays) {
+      holidayPay += dailyRate;
+    }
+  }
+
+  // Base Pay:
+  // - Daily-rated: actual regular hours worked + approved paid leave days
+  // - Monthly-rated: fixed cutoff salary (0 if completely absent with no paid leave)
   const basicPay =
-    daysWorked === 0
+    effectivePaidDays === 0
       ? 0
       : employee.pay_basis === 'daily'
-        ? round2(regularHours * hourlyRate)
+        ? round2(regularHours * hourlyRate + paidLeaveDays * dailyRate)
         : round2(employee.base_rate / periodDivisor);
+
+  // Monthly-rated unexcused absence (LWOP) + late/undertime deduction
+  let absentDays = 0;
+  let lateUndertimeDeduction = 0;
+  if (employee.pay_basis === 'monthly' && effectivePaidDays > 0) {
+    const regularWorkedDays =
+      schedules.length > 0
+        ? Array.from(workedDates).filter(
+            (d) =>
+              !scheduleByDate.get(d)?.is_rest_day &&
+              holidayByDate.get(d)?.holiday_type !== 'regular'
+          ).length
+        : daysWorked;
+    absentDays = Math.max(0, expectedWorkdays - (regularWorkedDays + paidLeaveDays));
+    const absenceDeduction = absentDays * dailyRate;
+    const lateUtOnly = (lateMinutes + undertimeMinutes) * minuteRate;
+    lateUndertimeDeduction = round2(Math.min(basicPay, absenceDeduction + lateUtOnly));
+  }
 
   const overtimePay = round2(overtimeHours * hourlyRate * settings.overtime_multiplier);
   const nightDiffPay = round2(nightDiffHours * hourlyRate * settings.night_diff_rate);
   const roundedHolidayPay = round2(holidayPay);
-  const allowancePay = daysWorked === 0 ? 0 : round2(employee.allowance_per_cutoff);
 
-  // For monthly-rated staff, deduct late/undertime minutes; for daily-rated, hours worked already reflect actual time
-  const lateUndertimeDeduction =
-    employee.pay_basis === 'monthly' && daysWorked > 0
-      ? round2((lateMinutes + undertimeMinutes) * minuteRate)
-      : 0;
+  // Prorate cutoff allowance based on attendance (worked + approved paid leave vs expected workdays)
+  const targetAllowanceDays =
+    expectedWorkdays > 0 ? expectedWorkdays : Math.max(1, Math.round(workDaysPerMonth / periodDivisor));
+  const allowanceRatio =
+    effectivePaidDays <= 0 ? 0 : Math.min(1, effectivePaidDays / targetAllowanceDays);
+  const allowancePay = round2(employee.allowance_per_cutoff * allowanceRatio);
 
   const grossPay = round2(
     Math.max(
@@ -445,6 +525,8 @@ export function computeEmployeePayroll(
     pay_basis: employee.pay_basis,
     base_rate: employee.base_rate,
     days_worked: daysWorked,
+    absent_days: absentDays,
+    paid_leave_days: paidLeaveDays,
     regular_hours: round2(regularHours),
     overtime_hours: round2(overtimeHours),
     night_diff_hours: round2(nightDiffHours),

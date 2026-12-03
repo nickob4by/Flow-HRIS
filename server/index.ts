@@ -27,6 +27,7 @@ import type {
   CompanySettings,
   Employee,
   Holiday,
+  LeaveRequest,
   OvertimeRequest,
   PayrollRun,
   PunchAction,
@@ -1956,6 +1957,13 @@ app.post('/api/admin/payroll/run', requireAdmin, (req: AuthedRequest, res: Respo
     )
     .all(period_start, period_end) as unknown as OvertimeRequest[];
 
+  const allApprovedLeaves = db
+    .prepare(
+      `SELECT * FROM leave_requests
+       WHERE status = 'approved' AND start_date <= ? AND end_date >= ?`
+    )
+    .all(period_end, period_start) as unknown as LeaveRequest[];
+
   const logsByEmp = new Map<number, AttendanceLog[]>();
   for (const log of allLogs) {
     const list = logsByEmp.get(log.employee_id) ?? [];
@@ -1977,6 +1985,13 @@ app.post('/api/admin/payroll/run', requireAdmin, (req: AuthedRequest, res: Respo
     otByEmp.set(ot.employee_id, list);
   }
 
+  const leavesByEmp = new Map<number, LeaveRequest[]>();
+  for (const lv of allApprovedLeaves) {
+    const list = leavesByEmp.get(lv.employee_id) ?? [];
+    list.push(lv);
+    leavesByEmp.set(lv.employee_id, list);
+  }
+
   const computedLines = employees.map((emp) =>
     computeEmployeePayroll(
       emp,
@@ -1984,7 +1999,9 @@ app.post('/api/admin/payroll/run', requireAdmin, (req: AuthedRequest, res: Respo
       holidays,
       settings,
       schedsByEmp.get(emp.id) ?? [],
-      otByEmp.get(emp.id) ?? []
+      otByEmp.get(emp.id) ?? [],
+      leavesByEmp.get(emp.id) ?? [],
+      { start: period_start, end: period_end }
     )
   );
 
@@ -2012,12 +2029,12 @@ app.post('/api/admin/payroll/run', requireAdmin, (req: AuthedRequest, res: Respo
     const insertItem = db.prepare(`
       INSERT INTO payroll_items (
         payroll_run_id, employee_id, employee_name, employee_code, department, position,
-        pay_basis, base_rate, days_worked, regular_hours, overtime_hours, night_diff_hours,
+        pay_basis, base_rate, days_worked, absent_days, paid_leave_days, regular_hours, overtime_hours, night_diff_hours,
         late_minutes, undertime_minutes, basic_pay, overtime_pay, night_diff_pay, holiday_pay,
         allowance_pay, late_undertime_deduction, gross_pay,
         sss_ee, sss_er, philhealth_ee, philhealth_er, pagibig_ee, pagibig_er,
         withholding_tax, total_deductions, net_pay, thirteenth_month_accrual
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     for (const line of computedLines) {
@@ -2031,6 +2048,8 @@ app.post('/api/admin/payroll/run', requireAdmin, (req: AuthedRequest, res: Respo
         line.pay_basis,
         line.base_rate,
         line.days_worked,
+        line.absent_days,
+        line.paid_leave_days,
         line.regular_hours,
         line.overtime_hours,
         line.night_diff_hours,

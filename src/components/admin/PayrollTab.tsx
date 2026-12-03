@@ -487,6 +487,8 @@ export function PayrollTab() {
                       </p>
                       <p className="text-[11px] text-[var(--ink-muted)] whitespace-nowrap">
                         {item.days_worked}d · {item.regular_hours}h reg
+                        {(item.paid_leave_days ?? 0) > 0 && ` · +${item.paid_leave_days}d leave`}
+                        {(item.absent_days ?? 0) > 0 && ` · ${item.absent_days}d absent`}
                       </p>
                     </td>
                     <td className="px-2.5 py-3 text-right font-mono text-[var(--ink-secondary)] whitespace-nowrap">
@@ -612,7 +614,10 @@ export function PayrollTab() {
                     Earnings
                   </p>
                   <div className="flex justify-between">
-                    <span>Basic ({payslip.days_worked}d / {payslip.regular_hours}h)</span>
+                    <span>
+                      Basic ({payslip.days_worked}d / {payslip.regular_hours}h
+                      {(payslip.paid_leave_days ?? 0) > 0 ? ` + ${payslip.paid_leave_days}d leave` : ''})
+                    </span>
                     <span className="font-mono">{formatPeso(payslip.basic_pay)}</span>
                   </div>
                   <div className="flex justify-between">
@@ -633,7 +638,11 @@ export function PayrollTab() {
                   </div>
                   {payslip.late_undertime_deduction > 0 && (
                     <div className="flex justify-between text-[var(--danger)]">
-                      <span>Late / Undertime</span>
+                      <span>
+                        {(payslip.absent_days ?? 0) > 0
+                          ? `Absence (${payslip.absent_days}d) / Late / UT`
+                          : 'Late / Undertime'}
+                      </span>
                       <span className="font-mono">
                         -{formatPeso(payslip.late_undertime_deduction)}
                       </span>

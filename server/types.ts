@@ -176,6 +176,8 @@ export interface PayrollItem {
   pay_basis: PayBasis;
   base_rate: number;
   days_worked: number;
+  absent_days?: number;
+  paid_leave_days?: number;
   regular_hours: number;
   overtime_hours: number;
   night_diff_hours: number;

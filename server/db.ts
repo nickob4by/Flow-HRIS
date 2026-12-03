@@ -177,6 +177,14 @@ const MIGRATIONS: Migration[] = [
       }
     },
   },
+  {
+    version: 3,
+    name: 'payroll_items_absence_and_leave_days',
+    up: () => {
+      ensureColumn('payroll_items', 'absent_days', 'REAL NOT NULL DEFAULT 0');
+      ensureColumn('payroll_items', 'paid_leave_days', 'REAL NOT NULL DEFAULT 0');
+    },
+  },
 ];
 
 function runMigrations(): void {
@@ -391,6 +399,8 @@ export function initDatabase(): void {
       pay_basis TEXT NOT NULL,
       base_rate REAL NOT NULL,
       days_worked INTEGER NOT NULL DEFAULT 0,
+      absent_days REAL NOT NULL DEFAULT 0,
+      paid_leave_days REAL NOT NULL DEFAULT 0,
       regular_hours REAL NOT NULL DEFAULT 0,
       overtime_hours REAL NOT NULL DEFAULT 0,
       night_diff_hours REAL NOT NULL DEFAULT 0,
