@@ -10,7 +10,6 @@ import {
   Plus,
   Printer,
   Settings2,
-  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -237,20 +236,6 @@ export function SchedulesTab() {
       res.copied > 0
         ? `Copied ${res.copied} shift assignments from previous week.`
         : 'No shifts found in previous week to copy.'
-    );
-    load();
-  };
-
-  const handleAutofill = async () => {
-    const res = await apiFetch<{ filled: number }>('/api/admin/schedules/autofill', {
-      method: 'POST',
-      auth: true,
-      body: JSON.stringify({ week_start: weekStart }),
-    });
-    setNotice(
-      res.filled > 0
-        ? `Auto-filled ${res.filled} empty cells from employee default shifts (Sun = OFF).`
-        : 'All cells in this week are already scheduled.'
     );
     load();
   };
@@ -640,14 +625,6 @@ export function SchedulesTab() {
           >
             <Copy className="h-3.5 w-3.5" aria-hidden="true" />
             Copy Previous Week
-          </button>
-          <button
-            type="button"
-            onClick={handleAutofill}
-            className="hris-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
-          >
-            <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
-            Auto-Fill Defaults
           </button>
           <button
             type="button"
