@@ -1224,6 +1224,25 @@ app.put('/api/admin/employees/:id', requireAdmin, (req: AuthedRequest, res: Resp
   }
 });
 
+app.patch('/api/admin/employees/:id/pin', requireAdmin, (req: AuthedRequest, res: Response) => {
+  const id = Number(req.params.id);
+  const { kiosk_pin } = req.body as { kiosk_pin?: string };
+  const cleanPin = String(kiosk_pin ?? '').trim();
+  if (!/^\d{4}$/.test(cleanPin)) {
+    res.status(400).json({ error: 'Kiosk PIN must be exactly 4 numeric digits.' });
+    return;
+  }
+  const existing = db.prepare('SELECT id, full_name FROM employees WHERE id = ?').get(id) as
+    | { id: number; full_name: string }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Employee not found.' });
+    return;
+  }
+  db.prepare('UPDATE employees SET kiosk_pin = ? WHERE id = ?').run(hashPin(cleanPin), id);
+  res.json({ ok: true, message: `Kiosk PIN updated for ${existing.full_name}.` });
+});
+
 app.delete('/api/admin/employees/:id', requireAdmin, (req: AuthedRequest, res: Response) => {
   const id = Number(req.params.id);
   db.prepare('DELETE FROM employees WHERE id = ?').run(id);

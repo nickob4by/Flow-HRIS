@@ -5,6 +5,7 @@ import {
   Banknote,
   Check,
   Edit2,
+  KeyRound,
   Plus,
   Search,
   ShieldCheck,
@@ -15,6 +16,7 @@ import {
 import { apiFetch } from '../../lib/api';
 import { formatPeso, toPhtDateString } from '../../lib/format';
 import { ConfirmDialog } from '../ConfirmDialog';
+import { NotificationBanner } from '../NotificationBanner';
 import type { Department, Employee, EmploymentStatus, PayBasis } from '../../../server/types';
 
 const EMPTY_FORM = {
@@ -56,7 +58,12 @@ export function EmployeesTab() {
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [deleteEmpTarget, setDeleteEmpTarget] = useState<Employee | null>(null);
+  const [pinTarget, setPinTarget] = useState<Employee | null>(null);
+  const [quickPin, setQuickPin] = useState('');
+  const [pinSaving, setPinSaving] = useState(false);
+  const [pinError, setPinError] = useState('');
 
   const FORM_STEPS = [
     { id: 0 as const, label: 'Profile & Role', icon: User },
@@ -249,6 +256,37 @@ export function EmployeesTab() {
     }
   };
 
+  const openQuickPin = (emp: Employee) => {
+    setPinTarget(emp);
+    setQuickPin('');
+    setPinError('');
+  };
+
+  const handleQuickPinSave = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!pinTarget) return;
+    if (!/^\d{4}$/.test(quickPin.trim())) {
+      setPinError('PIN must be exactly 4 numeric digits.');
+      return;
+    }
+    setPinSaving(true);
+    setPinError('');
+    try {
+      const res = await apiFetch<{ message: string }>(`/api/admin/employees/${pinTarget.id}/pin`, {
+        method: 'PATCH',
+        auth: true,
+        body: JSON.stringify({ kiosk_pin: quickPin.trim() }),
+      });
+      setPinTarget(null);
+      setQuickPin('');
+      setNotice(res.message);
+    } catch (err) {
+      setPinError((err as Error).message);
+    } finally {
+      setPinSaving(false);
+    }
+  };
+
   const handleDelete = (emp: Employee) => {
     setDeleteEmpTarget(emp);
   };
@@ -281,6 +319,9 @@ export function EmployeesTab() {
       </div>
 
       {/* Search & Filter Toolbar */}
+      {notice && (
+        <NotificationBanner variant="success" message={notice} onDismiss={() => setNotice('')} />
+      )}
       <div className="hris-panel flex flex-wrap items-center gap-3 p-3.5">
         <div className="relative flex-1 min-w-[220px]">
           <Search
@@ -382,12 +423,15 @@ export function EmployeesTab() {
                     VL {emp.vl_credits} · SL {emp.sl_credits} · SIL {emp.sil_credits}
                   </td>
                   <td className="px-4 py-3.5">
-                    <span
-                      title="PIN is securely hashed; edit employee to reset"
-                      className="rounded-md border border-[var(--border)] bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-xs font-bold text-[var(--ink-muted)]"
+                    <button
+                      type="button"
+                      onClick={() => openQuickPin(emp)}
+                      title={`Change kiosk PIN for ${emp.full_name}`}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface-subtle)] px-2.5 py-1 text-xs font-semibold text-[var(--ink-secondary)] transition hover:border-[var(--accent)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
                     >
-                      ••••
-                    </span>
+                      <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                      Change PIN
+                    </button>
                   </td>
                   <td className="px-4 py-3.5 text-right">
                     <div className="inline-flex items-center gap-1">
@@ -892,8 +936,12 @@ export function EmployeesTab() {
 
                   {modalStep < 2 ? (
                     <button
+                      key="btn-next"
                       type="button"
-                      onClick={handleNextStep}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        handleNextStep();
+                      }}
                       className="hris-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-sm"
                     >
                       Continue
@@ -901,6 +949,7 @@ export function EmployeesTab() {
                     </button>
                   ) : (
                     <button
+                      key="btn-submit"
                       type="submit"
                       disabled={saving}
                       className="hris-btn-primary inline-flex items-center gap-1.5 px-5 py-2 text-sm"
@@ -910,6 +959,100 @@ export function EmployeesTab() {
                     </button>
                   )}
                 </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Quick Change PIN Modal */}
+      {pinTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="quick-pin-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[3px]"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !pinSaving) setPinTarget(null);
+          }}
+        >
+          <div className="hris-panel kiosk-fade-up w-full max-w-sm overflow-hidden shadow-[0_24px_60px_-16px_rgba(17,17,19,0.28)]">
+            <div className="flex items-start justify-between gap-3 px-5 pt-5 pb-4">
+              <div className="flex items-start gap-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--accent)]/15 bg-[var(--accent-soft)] text-[var(--accent)]">
+                  <KeyRound className="h-4 w-4" aria-hidden="true" />
+                </div>
+                <div>
+                  <h3
+                    id="quick-pin-title"
+                    className="text-base font-semibold tracking-[-0.02em] text-[var(--ink)]"
+                  >
+                    Change Kiosk PIN
+                  </h3>
+                  <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                    {pinTarget.full_name} · <span className="font-mono">{pinTarget.employee_code}</span>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPinTarget(null)}
+                disabled={pinSaving}
+                aria-label="Close change PIN dialog"
+                className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <form onSubmit={handleQuickPinSave}>
+              <div className="space-y-3 px-5 pb-5">
+                <div>
+                  <label
+                    htmlFor="quick-pin-input"
+                    className="block text-xs font-semibold text-[var(--ink-secondary)]"
+                  >
+                    New 4-Digit PIN
+                  </label>
+                  <input
+                    id="quick-pin-input"
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={4}
+                    required
+                    autoFocus
+                    placeholder="e.g. 4821"
+                    value={quickPin}
+                    onChange={(e) => {
+                      setQuickPin(e.target.value.replace(/\D/g, '').slice(0, 4));
+                      if (pinError) setPinError('');
+                    }}
+                    className="hris-input mt-1.5 w-full px-3.5 py-2.5 text-center font-mono text-lg font-bold tracking-[0.4em]"
+                  />
+                </div>
+                {pinError && (
+                  <p className="rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-2 text-xs font-medium text-[var(--danger)]">
+                    {pinError}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end gap-2 border-t border-[var(--border)] bg-[var(--surface-subtle)]/65 px-5 py-3.5">
+                <button
+                  type="button"
+                  onClick={() => setPinTarget(null)}
+                  disabled={pinSaving}
+                  className="hris-btn-secondary px-3.5 py-2 text-xs"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={pinSaving || quickPin.length !== 4}
+                  className="hris-btn-primary px-4 py-2 text-xs"
+                >
+                  {pinSaving ? 'Updating...' : 'Update PIN'}
+                </button>
               </div>
             </form>
           </div>
