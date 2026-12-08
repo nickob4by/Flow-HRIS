@@ -45,7 +45,10 @@ export default function App() {
 
   return (
     <>
-      <KioskView onOpenAdminLogin={() => setLoginOpen(true)} />
+      <KioskView
+        onOpenAdminLogin={() => setLoginOpen(true)}
+        adminLoginOpen={loginOpen}
+      />
       <AdminLoginModal
         open={loginOpen}
         onClose={() => setLoginOpen(false)}

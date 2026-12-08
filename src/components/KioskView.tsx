@@ -141,6 +141,7 @@ interface KioskDtrPayload {
 
 interface KioskViewProps {
   onOpenAdminLogin: () => void;
+  adminLoginOpen?: boolean;
 }
 
 function isoToPhtHHMM(iso: string | null): string {
@@ -180,7 +181,7 @@ const CORRECTION_FIELD_LABELS: Record<CorrectionField, string> = {
 
 const IDLE_TIMEOUT_MS = 60_000;
 
-export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
+export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskViewProps) {
   const [now, setNow] = useState(() => new Date());
   const [companyName, setCompanyName] = useState('FLOW Lounge & Bar');
   const [employees, setEmployees] = useState<KioskEmployee[]>([]);
@@ -523,8 +524,20 @@ export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
 
   // Physical keyboard support for PIN pad
   useEffect(() => {
-    if (!selectedEmp || session) return;
+    if (!selectedEmp || session || adminLoginOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable ||
+          target.closest('[role="dialog"][aria-modal="true"]'))
+      ) {
+        return;
+      }
       if (e.key >= '0' && e.key <= '9') {
         e.preventDefault();
         appendDigit(e.key);
@@ -538,7 +551,7 @@ export function KioskView({ onOpenAdminLogin }: KioskViewProps) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedEmp, session, appendDigit, resetKiosk]);
+  }, [selectedEmp, session, adminLoginOpen, appendDigit, resetKiosk]);
 
   // Load verified employee's DTR
   const loadMyDtr = useCallback(

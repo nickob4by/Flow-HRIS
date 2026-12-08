@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import QRCode from 'qrcode';
 import {
+  AlertTriangle,
   Banknote,
   Building2,
   Check,
+  CheckCircle2,
+  ChevronDown,
   Copy,
   Database,
   Download,
@@ -37,6 +40,41 @@ interface SystemInfo {
   backup_count: number;
   last_backup: { name: string; mtime: string; size: number } | null;
   backup_dir: string;
+}
+
+function formatBackupTimestamp(mtime?: string): string {
+  if (!mtime) return 'Waiting for first backup';
+  const dt = new Date(mtime);
+  if (Number.isNaN(dt.getTime())) return 'Saved recently';
+
+  const dateKey = (d: Date) =>
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Manila',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(d);
+
+  const now = new Date();
+  const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+  const timeStr = new Intl.DateTimeFormat('en-PH', {
+    timeZone: 'Asia/Manila',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  }).format(dt);
+
+  const targetKey = dateKey(dt);
+  if (targetKey === dateKey(now)) return `Today, ${timeStr}`;
+  if (targetKey === dateKey(yesterday)) return `Yesterday, ${timeStr}`;
+
+  const dateStr = new Intl.DateTimeFormat('en-PH', {
+    timeZone: 'Asia/Manila',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  }).format(dt);
+  return `${dateStr}, ${timeStr}`;
 }
 
 export function SettingsTab() {
@@ -82,6 +120,8 @@ export function SettingsTab() {
   const [resetting, setResetting] = useState(false);
   const [sysMsg, setSysMsg] = useState('');
   const [sysErr, setSysErr] = useState('');
+  const [showRestorePanel, setShowRestorePanel] = useState(false);
+  const [showDangerZone, setShowDangerZone] = useState(false);
 
   const loadDepartments = async () => {
     const res = await apiFetch<{ departments: Department[] }>('/api/admin/departments', {
@@ -228,7 +268,7 @@ export function SettingsTab() {
       a.download = `flow-hris-backup-${new Date().toISOString().slice(0, 10)}.db`;
       a.click();
       URL.revokeObjectURL(url);
-      setSysMsg('Database backup downloaded.');
+      setSysMsg('Backup copy saved to your computer.');
     } catch (err) {
       setSysErr((err as Error).message);
     } finally {
@@ -1021,19 +1061,19 @@ export function SettingsTab() {
             />
           )}
 
-          {/* Office Wi-Fi Access + QR Code */}
+          {/* Open on Another Device (Wi-Fi + QR Code) */}
           <div className="hris-panel p-6">
             <div className="flex flex-col justify-between gap-6 sm:flex-row sm:items-center">
               <div className="min-w-0 flex-1 space-y-3">
                 <div className="flex items-center gap-2">
                   <Wifi className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
                   <h3 className="text-sm font-bold text-[var(--ink)]">
-                    Office Wi-Fi Access (LAN)
+                    Open on Another Device
                   </h3>
                 </div>
                 <p className="text-xs leading-relaxed text-[var(--ink-muted)]">
-                  Scan the QR code with any phone or open the URL below on a manager&apos;s laptop
-                  connected to the same office Wi-Fi network.
+                  Want to check attendance or payroll from your phone or another laptop? Connect
+                  to the same office Wi-Fi, then scan the QR code or open the link below.
                 </p>
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -1053,17 +1093,14 @@ export function SettingsTab() {
                     ) : (
                       <>
                         <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                        Copy URL
+                        Copy Link
                       </>
                     )}
                   </button>
                 </div>
 
                 <p className="text-xs text-[var(--ink-muted)]">
-                  This PC:{' '}
-                  <span className="font-mono text-[var(--ink-secondary)]">
-                    {sysInfo?.local_url ?? 'http://localhost:3001'}
-                  </span>
+                  Keep this computer turned on while other devices are connected.
                 </p>
               </div>
 
@@ -1083,24 +1120,24 @@ export function SettingsTab() {
                   )}
                 </div>
                 <span className="mt-1.5 text-xs font-medium text-[var(--ink-muted)]">
-                  Scan to open on Wi-Fi
+                  Scan with phone camera
                 </span>
               </div>
             </div>
           </div>
 
-          {/* Automatic Local Database Backups */}
+          {/* Data Backup & Safety */}
           <div className="hris-panel space-y-4 p-6">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <div className="flex items-center gap-2">
                   <Database className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
                   <h3 className="text-sm font-bold text-[var(--ink)]">
-                    Local SQLite Backups
+                    Data Backup &amp; Safety
                   </h3>
                 </div>
                 <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-                  Automatic daily snapshots are saved locally (keeps last 14 days)
+                  Your records are automatically backed up every day on this computer.
                 </p>
               </div>
 
@@ -1111,154 +1148,218 @@ export function SettingsTab() {
                 className="hris-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs disabled:opacity-50"
               >
                 <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                {downloadingBackup ? 'Preparing...' : 'Download Backup (.db)'}
+                {downloadingBackup ? 'Preparing...' : 'Save a Backup Copy'}
               </button>
             </div>
 
             {sysInfo && (
-              <div className="grid grid-cols-1 gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-3.5 text-xs sm:grid-cols-3">
-                <div>
-                  <span className="text-[var(--ink-muted)]">Database Size</span>
-                  <p className="mt-0.5 font-mono font-semibold text-[var(--ink)]">
-                    {(sysInfo.db_size_bytes / 1024).toFixed(1)} KB
-                  </p>
+              <div className="space-y-3 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--ok-border)] bg-[var(--ok-soft)] px-2.5 py-1 text-xs font-semibold text-[var(--ok)]">
+                    <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    Auto-backup is ON
+                  </span>
+                  <span className="text-xs text-[var(--ink-muted)]">
+                    Keeps the last 14 days on this computer
+                  </span>
                 </div>
-                <div>
-                  <span className="text-[var(--ink-muted)]">Saved Snapshots</span>
-                  <p className="mt-0.5 font-mono font-semibold text-[var(--ink)]">
-                    {sysInfo.backup_count} files
-                  </p>
-                </div>
-                <div>
-                  <span className="text-[var(--ink-muted)]">Latest Auto-Backup</span>
-                  <p className="mt-0.5 truncate font-mono font-semibold text-[var(--ink)]">
-                    {sysInfo.last_backup?.name ?? 'Pending'}
-                  </p>
+                <div className="grid grid-cols-1 gap-3 border-t border-[var(--border)] pt-3 text-xs sm:grid-cols-2">
+                  <div>
+                    <span className="text-[var(--ink-muted)]">Last saved</span>
+                    <p className="mt-0.5 font-semibold text-[var(--ink)]">
+                      {formatBackupTimestamp(sysInfo.last_backup?.mtime)}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-[var(--ink-muted)]">Saved copies on this PC</span>
+                    <p className="mt-0.5 font-semibold text-[var(--ink)]">
+                      {sysInfo.backup_count === 1
+                        ? '1 backup copy'
+                        : `${sysInfo.backup_count} backup copies`}
+                    </p>
+                  </div>
                 </div>
               </div>
             )}
 
-            {/* Import / Restore Backup */}
-            <div className="border-t border-[var(--border)] pt-4 space-y-3">
-              <div>
-                <div className="flex items-center gap-2">
-                  <Upload className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
-                  <h4 className="text-xs font-bold uppercase tracking-wide text-[var(--ink-secondary)]">
-                    Restore from Backup (.db)
-                  </h4>
-                </div>
-                <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-                  Upload a previously downloaded <span className="font-mono">.db</span> file to
-                  restore all employees, DTR logs, schedules, and payroll runs. A pre-restore
-                  safety snapshot is saved automatically first.
-                </p>
-              </div>
+            <p className="text-xs text-[var(--ink-muted)]">
+              Tip: Click <strong className="font-semibold text-[var(--ink-secondary)]">Save a Backup Copy</strong>{' '}
+              weekly and store the file on a USB drive or Google Drive in case this computer is
+              ever damaged or replaced.
+            </p>
 
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (!restoreFile || !restorePwd.trim()) return;
-                  setConfirmRestoreOpen(true);
-                }}
-                className="grid grid-cols-1 gap-3 sm:grid-cols-12 sm:items-end"
+            {/* Collapsible Restore Backup */}
+            <div className="border-t border-[var(--border)] pt-3">
+              <button
+                type="button"
+                aria-expanded={showRestorePanel}
+                onClick={() => setShowRestorePanel((prev) => !prev)}
+                className="flex w-full items-center justify-between gap-3 rounded-lg py-1.5 text-left transition-colors hover:text-[var(--ink)]"
               >
-                <div className="sm:col-span-5">
-                  <label
-                    htmlFor="sys-restore-file"
-                    className="block text-xs font-semibold text-[var(--ink-secondary)]"
+                <span className="flex items-center gap-2 text-xs font-semibold text-[var(--ink-secondary)]">
+                  <Upload className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+                  Need to restore from an older backup?
+                </span>
+                <ChevronDown
+                  className={`h-4 w-4 shrink-0 text-[var(--ink-muted)] transition-transform ${
+                    showRestorePanel ? 'rotate-180' : ''
+                  }`}
+                  aria-hidden="true"
+                />
+              </button>
+
+              {showRestorePanel && (
+                <div className="mt-3 space-y-3 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-4">
+                  <p className="text-xs leading-relaxed text-[var(--ink-muted)]">
+                    Choose a backup file you previously saved to bring back employees, DTR logs,
+                    schedules, and payroll records. A safety copy of your current data is saved
+                    automatically first.
+                  </p>
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!restoreFile || !restorePwd.trim()) return;
+                      setConfirmRestoreOpen(true);
+                    }}
+                    className="grid grid-cols-1 gap-3 sm:grid-cols-12 sm:items-end"
                   >
-                    Backup File (.db)
-                  </label>
-                  <input
-                    ref={restoreInputRef}
-                    id="sys-restore-file"
-                    type="file"
-                    accept=".db,application/x-sqlite3,application/octet-stream"
-                    onChange={(e) => setRestoreFile(e.target.files?.[0] ?? null)}
-                    className="hris-input mt-1 block w-full px-2.5 py-1.5 text-xs file:mr-2.5 file:rounded-md file:border-0 file:bg-[var(--surface-subtle)] file:px-2.5 file:py-1 file:text-xs file:font-semibold file:text-[var(--ink)] hover:file:bg-[var(--surface-hover)]"
-                  />
+                    <div className="sm:col-span-5">
+                      <label
+                        htmlFor="sys-restore-file"
+                        className="block text-xs font-semibold text-[var(--ink-secondary)]"
+                      >
+                        Backup File
+                      </label>
+                      <input
+                        ref={restoreInputRef}
+                        id="sys-restore-file"
+                        type="file"
+                        accept=".db,application/x-sqlite3,application/octet-stream"
+                        onChange={(e) => setRestoreFile(e.target.files?.[0] ?? null)}
+                        className="hris-input mt-1 block w-full px-2.5 py-1.5 text-xs file:mr-2.5 file:rounded-md file:border-0 file:bg-[var(--surface-subtle)] file:px-2.5 file:py-1 file:text-xs file:font-semibold file:text-[var(--ink)] hover:file:bg-[var(--surface-hover)]"
+                      />
+                    </div>
+                    <div className="sm:col-span-4">
+                      <label
+                        htmlFor="sys-restore-pwd"
+                        className="block text-xs font-semibold text-[var(--ink-secondary)]"
+                      >
+                        Admin Password
+                      </label>
+                      <input
+                        id="sys-restore-pwd"
+                        type="password"
+                        value={restorePwd}
+                        onChange={(e) => setRestorePwd(e.target.value)}
+                        placeholder="Enter password"
+                        className="hris-input mt-1 w-full px-3 py-2 text-sm"
+                      />
+                    </div>
+                    <div className="sm:col-span-3">
+                      <button
+                        type="submit"
+                        disabled={restoring || !restoreFile || !restorePwd.trim()}
+                        className="hris-btn-primary inline-flex w-full items-center justify-center gap-1.5 px-3.5 py-2 text-xs"
+                      >
+                        <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                        {restoring ? 'Restoring...' : 'Restore Data'}
+                      </button>
+                    </div>
+                  </form>
                 </div>
-                <div className="sm:col-span-4">
-                  <label
-                    htmlFor="sys-restore-pwd"
-                    className="block text-xs font-semibold text-[var(--ink-secondary)]"
-                  >
-                    Confirm Admin Password
-                  </label>
-                  <input
-                    id="sys-restore-pwd"
-                    type="password"
-                    value={restorePwd}
-                    onChange={(e) => setRestorePwd(e.target.value)}
-                    placeholder="Admin password"
-                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
-                  />
-                </div>
-                <div className="sm:col-span-3">
-                  <button
-                    type="submit"
-                    disabled={restoring || !restoreFile || !restorePwd.trim()}
-                    className="hris-btn-primary inline-flex w-full items-center justify-center gap-1.5 px-3.5 py-2 text-xs"
-                  >
-                    <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                    {restoring ? 'Restoring...' : 'Restore Backup'}
-                  </button>
-                </div>
-              </form>
+              )}
             </div>
           </div>
 
-          {/* Production Reset (Clear Demo Data) */}
-          <div className="hris-panel space-y-4 border-[var(--danger-border)] p-6">
-            <div>
-              <div className="flex items-center gap-2">
-                <RotateCcw className="h-4 w-4 text-[var(--danger)]" aria-hidden="true" />
-                <h3 className="text-sm font-bold text-[var(--danger)]">
-                  Reset for Production (Clear Demo Data)
-                </h3>
-              </div>
-              <p className="mt-1 text-xs leading-relaxed text-[var(--ink-secondary)]">
-                Use this when your client approves the system and you&apos;re ready to onboard real
-                staff. Clears all employees, DTR logs, leave/OT/correction requests, schedules, and
-                payroll runs. <strong>Keeps</strong> your Company Profile, Payroll Rules,
-                Departments, Shift Presets, 2026 PH Holidays, and Admin Password — and saves an
-                automatic safety backup first.
-              </p>
-            </div>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!resetPwd.trim()) return;
-                setConfirmResetOpen(true);
-              }}
-              className="flex flex-wrap items-end gap-3"
+          {/* Collapsible Danger Zone (Start Fresh) */}
+          <div className="hris-panel border-[var(--danger-border)] p-5">
+            <button
+              type="button"
+              aria-expanded={showDangerZone}
+              onClick={() => setShowDangerZone((prev) => !prev)}
+              className="flex w-full items-center justify-between gap-3 text-left"
             >
-              <div className="min-w-[220px] flex-1">
-                <label
-                  htmlFor="sys-reset-pwd"
-                  className="block text-xs font-semibold text-[var(--ink-secondary)]"
-                >
-                  Confirm Admin Password
-                </label>
-                <input
-                  id="sys-reset-pwd"
-                  type="password"
-                  required
-                  value={resetPwd}
-                  onChange={(e) => setResetPwd(e.target.value)}
-                  placeholder="Enter admin password to enable reset"
-                  className="hris-input mt-1 w-full px-3 py-2 text-sm"
-                />
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-[var(--danger)]" aria-hidden="true" />
+                  <h3 className="text-sm font-bold text-[var(--danger)]">
+                    Danger Zone — Clear Staff &amp; Attendance Data
+                  </h3>
+                </div>
+                <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                  Only use this if you want to erase sample or test records and start fresh.
+                </p>
               </div>
-              <button
-                type="submit"
-                disabled={resetting || !resetPwd.trim()}
-                className="rounded-[0.625rem] bg-[var(--danger)] px-4 py-2 text-sm font-semibold text-white transition hover:brightness-95 disabled:opacity-45"
-              >
-                {resetting ? 'Resetting...' : 'Reset to Blank State'}
-              </button>
-            </form>
+              <ChevronDown
+                className={`h-4 w-4 shrink-0 text-[var(--ink-muted)] transition-transform ${
+                  showDangerZone ? 'rotate-180' : ''
+                }`}
+                aria-hidden="true"
+              />
+            </button>
+
+            {showDangerZone && (
+              <div className="mt-4 space-y-4 border-t border-[var(--danger-border)] pt-4">
+                <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
+                  <div className="rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] p-3.5">
+                    <p className="font-semibold text-[var(--danger)]">Will be cleared</p>
+                    <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[var(--ink-secondary)]">
+                      <li>All employees</li>
+                      <li>Attendance &amp; DTR logs</li>
+                      <li>Schedules &amp; shift assignments</li>
+                      <li>Leave, OT, and correction requests</li>
+                      <li>Payroll runs &amp; payslips</li>
+                    </ul>
+                  </div>
+                  <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-3.5">
+                    <p className="font-semibold text-[var(--ink)]">Will stay safe</p>
+                    <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[var(--ink-secondary)]">
+                      <li>Company profile &amp; logo</li>
+                      <li>Payroll rules &amp; rates</li>
+                      <li>Departments &amp; shift presets</li>
+                      <li>PH holidays &amp; admin password</li>
+                      <li>An automatic backup is saved first</li>
+                    </ul>
+                  </div>
+                </div>
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!resetPwd.trim()) return;
+                    setConfirmResetOpen(true);
+                  }}
+                  className="flex flex-wrap items-end gap-3"
+                >
+                  <div className="min-w-[220px] flex-1">
+                    <label
+                      htmlFor="sys-reset-pwd"
+                      className="block text-xs font-semibold text-[var(--ink-secondary)]"
+                    >
+                      Confirm Admin Password
+                    </label>
+                    <input
+                      id="sys-reset-pwd"
+                      type="password"
+                      required
+                      value={resetPwd}
+                      onChange={(e) => setResetPwd(e.target.value)}
+                      placeholder="Enter admin password to unlock"
+                      className="hris-input mt-1 w-full px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={resetting || !resetPwd.trim()}
+                    className="inline-flex items-center gap-1.5 rounded-[0.625rem] bg-[var(--danger)] px-4 py-2 text-sm font-semibold text-white transition hover:brightness-95 disabled:opacity-45"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                    {resetting ? 'Clearing...' : 'Clear Data & Start Fresh'}
+                  </button>
+                </form>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1267,13 +1368,13 @@ export function SettingsTab() {
       <ConfirmDialog
         open={confirmRestoreOpen}
         variant="danger"
-        title="Restore Database from Backup?"
+        title="Restore Data from Backup?"
         message={
           restoreFile
-            ? `Replace the current live database with "${restoreFile.name}" (${(restoreFile.size / 1024).toFixed(1)} KB)? A safety snapshot of your current database will be saved in backups/ first, and you will be asked to sign in again.`
+            ? `This will replace your current records with "${restoreFile.name}". A safety backup of your current data will be saved automatically first, and you will be asked to sign in again.`
             : ''
         }
-        confirmLabel="Yes, Restore Backup"
+        confirmLabel="Yes, Restore Data"
         loading={restoring}
         onConfirm={confirmRestoreBackup}
         onCancel={() => setConfirmRestoreOpen(false)}
@@ -1282,9 +1383,9 @@ export function SettingsTab() {
       <ConfirmDialog
         open={confirmResetOpen}
         variant="danger"
-        title="Reset All Demo & Operational Data?"
-        message="This will permanently delete all employees, DTR logs, requests, schedules, and payroll runs so you can start fresh. A pre-reset safety backup will be saved in backups/ automatically."
-        confirmLabel="Yes, Reset to Blank State"
+        title="Clear All Staff & Attendance Data?"
+        message="This will remove all employees, DTR logs, requests, schedules, and payroll runs so you can start fresh. Your company settings, payroll rules, departments, holidays, and admin password will be kept, and a safety backup will be saved first."
+        confirmLabel="Yes, Clear Data"
         loading={resetting}
         onConfirm={confirmResetDemo}
         onCancel={() => setConfirmResetOpen(false)}
