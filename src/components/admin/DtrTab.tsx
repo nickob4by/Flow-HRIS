@@ -9,7 +9,8 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
-import { downloadCsv, formatDurationMinutes, formatTimePht, toPhtDateString } from '../../lib/format';
+import { formatDurationMinutes, formatTimePht, toPhtDateString } from '../../lib/format';
+import { downloadStyledExcel } from '../../lib/excelExport';
 import { NotificationBanner } from '../NotificationBanner';
 import type {
   AttendanceLog,
@@ -447,54 +448,84 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
     [employeeSummaries]
   );
 
-  const exportLogsToCsv = (filename: string, rows: AttendanceLog[]) => {
-    downloadCsv(
+  const exportLogsToExcel = async (filename: string, subtitle: string, rows: AttendanceLog[]) => {
+    const cleanTime = (iso: string | null) => {
+      if (!iso) return '';
+      const formatted = formatTimePht(iso);
+      return formatted === '—' ? '' : formatted;
+    };
+
+    await downloadStyledExcel({
       filename,
-      [
-        'Date',
-        'Code',
-        'Employee',
-        'Department',
-        'Time In',
-        'Break Out',
-        'Break In',
-        'Time Out',
-        'Break (m)',
-        'Reg (h)',
-        'OT (h)',
-        'Night Diff (h)',
-        'Late (m)',
-        'Status',
-        'Audit Note',
+      sheetName: 'DTR Logs',
+      title: 'Daily Time Record (DTR)',
+      subtitle,
+      columns: [
+        { header: 'Date', format: 'text', minWidth: 16, bold: true },
+        { header: 'Code', format: 'text', minWidth: 11 },
+        { header: 'Employee', format: 'text', minWidth: 20, bold: true },
+        { header: 'Department', format: 'text', minWidth: 14 },
+        { header: 'Time In', format: 'text', align: 'center', minWidth: 12 },
+        { header: 'Break Out', format: 'text', align: 'center', minWidth: 12 },
+        { header: 'Break In', format: 'text', align: 'center', minWidth: 12 },
+        { header: 'Time Out', format: 'text', align: 'center', minWidth: 12 },
+        { header: 'Break (m)', format: 'integer', minWidth: 11, sum: true },
+        { header: 'Reg (h)', format: 'decimal', minWidth: 10, sum: true },
+        { header: 'OT (h)', format: 'decimal', minWidth: 10, sum: true },
+        { header: 'Night Diff (h)', format: 'decimal', minWidth: 14, sum: true },
+        { header: 'Late (m)', format: 'integer', minWidth: 10, sum: true },
+        { header: 'Status', format: 'text', align: 'center', minWidth: 12 },
+        { header: 'Audit Note', format: 'text', minWidth: 22, maxWidth: 46 },
       ],
-      rows.map((l) => [
-        l.work_date,
-        l.employee_code ?? '',
-        l.employee_name ?? '',
-        l.department ?? '',
-        formatTimePht(l.time_in),
-        formatTimePht(l.break_out),
-        formatTimePht(l.break_in),
-        formatTimePht(l.time_out),
-        l.break_minutes,
-        l.regular_hours,
-        l.overtime_hours,
-        l.night_diff_hours,
-        l.late_minutes,
-        l.status,
-        l.notes ?? '',
-      ])
-    );
+      rows: rows.map((l) => {
+        const { date, weekday } = formatDateWithWeekday(l.work_date);
+        return [
+          `${date} (${weekday})`,
+          l.employee_code ?? '',
+          l.employee_name ?? '',
+          l.department ?? '',
+          cleanTime(l.time_in),
+          cleanTime(l.break_out),
+          cleanTime(l.break_in),
+          cleanTime(l.time_out),
+          l.break_minutes,
+          l.regular_hours,
+          l.overtime_hours,
+          l.night_diff_hours,
+          l.late_minutes,
+          l.status,
+          l.notes ?? '',
+        ];
+      }),
+      totalsLabel: `TOTALS (${rows.length} ${rows.length === 1 ? 'log' : 'logs'})`,
+      cellStyle: (_rIdx, cIdx, val) => {
+        if (cIdx !== 13) return null;
+        if (val === 'Present') return { fillHex: 'FFECFDF5', fontHex: 'FF065F46', bold: true };
+        if (val === 'Late') return { fillHex: 'FFFFFBEB', fontHex: 'FFB45309', bold: true };
+        if (val === 'Clocked In' || val === 'On Break') {
+          return { fillHex: 'FFEFF6FF', fontHex: 'FF1D4ED8', bold: true };
+        }
+        return null;
+      },
+    });
   };
 
   const handleExportAll = () => {
-    exportLogsToCsv(`DTR_ALL_${start}_to_${end}.csv`, logs);
+    void exportLogsToExcel(
+      `DTR_ALL_${start}_to_${end}.xlsx`,
+      `All Employees · ${start} to ${end}`,
+      logs
+    );
   };
 
   const handleExportEmployee = () => {
     if (!selectedSummary) return;
     const slug = selectedSummary.employee.employee_code || selectedSummary.employee.full_name.replace(/\s+/g, '_');
-    exportLogsToCsv(`DTR_${slug}_${start}_to_${end}.csv`, selectedSummary.logs);
+    void exportLogsToExcel(
+      `DTR_${slug}_${start}_to_${end}.xlsx`,
+      `${selectedSummary.employee.full_name} (${selectedSummary.employee.employee_code}) · ${start} to ${end}`,
+      selectedSummary.logs
+    );
   };
 
   return (
@@ -517,7 +548,7 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
           className="hris-btn-secondary inline-flex items-center gap-2 px-4 py-2 text-sm disabled:opacity-50"
         >
           <Download className="h-4 w-4" aria-hidden="true" />
-          Export All CSV
+          Export All Excel
         </button>
       </div>
 
@@ -758,7 +789,7 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
                   className="hris-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs disabled:opacity-50"
                 >
                   <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                  Export Employee CSV
+                  Export Employee Excel
                 </button>
               </div>
 

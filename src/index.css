@@ -306,8 +306,16 @@ select.hris-input {
   }
 }
 
-/* Clean print styling for Philippine Payslips (always crisp ink on white paper) */
+.print-only {
+  display: none;
+}
+
+/* Clean print styling for Philippine Payslips & Landscape Schedules (always crisp ink on white paper) */
 @media print {
+  @page {
+    size: landscape;
+    margin: 10mm;
+  }
   :root,
   .dark {
     --canvas: #ffffff !important;
@@ -321,9 +329,14 @@ select.hris-input {
   body {
     background: #ffffff !important;
     color: #111111 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
   .no-print {
     display: none !important;
+  }
+  .print-only {
+    display: block !important;
   }
   .hris-page-header {
     position: static !important;
@@ -331,5 +344,30 @@ select.hris-input {
     padding-top: 0 !important;
     backdrop-filter: none !important;
     background-color: #ffffff !important;
+  }
+  .print-schedule-wrap {
+    overflow: visible !important;
+    box-shadow: none !important;
+    border-radius: 6px !important;
+  }
+  .print-schedule-table {
+    width: 100% !important;
+    table-layout: fixed !important;
+    font-size: 10px !important;
+  }
+  .print-schedule-table th,
+  .print-schedule-table td {
+    position: static !important;
+    min-width: 0 !important;
+    padding: 6px 6px !important;
+  }
+  .print-schedule-table th:first-child,
+  .print-schedule-table td:first-child {
+    width: 18% !important;
+  }
+  .print-schedule-cell {
+    border: none !important;
+    padding: 2px 0 !important;
+    background: transparent !important;
   }
 }

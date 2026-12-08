@@ -15,11 +15,11 @@ import { apiFetch } from '../../lib/api';
 import {
   computePayPeriodRange,
   describePayCycle,
-  downloadCsv,
   formatPeso,
   ordinalDay,
   toPhtDateString,
 } from '../../lib/format';
+import { downloadStyledExcel } from '../../lib/excelExport';
 import { ConfirmDialog } from '../ConfirmDialog';
 import type { CompanySettings, PayrollItem, PayrollRun } from '../../../server/types';
 
@@ -83,29 +83,34 @@ export function PayrollTab() {
 
   const handleExportPayroll = () => {
     if (!selectedRun) return;
-    downloadCsv(
-      `Payroll_${selectedRun.period_start}_to_${selectedRun.period_end}.csv`,
-      [
-        'Code',
-        'Employee',
-        'Department',
-        'Days',
-        'Reg Hrs',
-        'Basic',
-        'OT Pay',
-        'Night Diff',
-        'Holiday Pay',
-        'Allowance',
-        'Gross',
-        'SSS EE',
-        'PhilHealth EE',
-        'Pag-IBIG EE',
-        'BIR Tax',
-        'Total Deductions',
-        'Net Pay',
-        '13th Month Accrual',
+    const statusLabel = selectedRun.status === 'finalized' ? 'Finalized' : 'Draft';
+    void downloadStyledExcel({
+      filename: `Payroll_${selectedRun.period_start}_to_${selectedRun.period_end}.xlsx`,
+      sheetName: 'Payroll Register',
+      companyName: settings?.company_name ?? 'FLOW Lounge & Bar',
+      title: 'Payroll Register',
+      subtitle: `Cutoff: ${selectedRun.period_start} to ${selectedRun.period_end} · Pay Date: ${selectedRun.pay_date} · Status: ${statusLabel}`,
+      columns: [
+        { header: 'Code', format: 'text', minWidth: 11 },
+        { header: 'Employee', format: 'text', minWidth: 20, bold: true },
+        { header: 'Department', format: 'text', minWidth: 14 },
+        { header: 'Days', format: 'integer', minWidth: 8, sum: true },
+        { header: 'Reg Hrs', format: 'decimal', minWidth: 10, sum: true },
+        { header: 'Basic Pay', format: 'currency', minWidth: 13, sum: true },
+        { header: 'OT Pay', format: 'currency', minWidth: 12, sum: true },
+        { header: 'Night Diff', format: 'currency', minWidth: 12, sum: true },
+        { header: 'Holiday Pay', format: 'currency', minWidth: 13, sum: true },
+        { header: 'Allowance', format: 'currency', minWidth: 12, sum: true },
+        { header: 'Gross Pay', format: 'currency', minWidth: 14, bold: true, sum: true },
+        { header: 'SSS EE', format: 'currency', minWidth: 12, sum: true },
+        { header: 'PhilHealth EE', format: 'currency', minWidth: 14, sum: true },
+        { header: 'Pag-IBIG EE', format: 'currency', minWidth: 13, sum: true },
+        { header: 'BIR Tax', format: 'currency', minWidth: 12, sum: true },
+        { header: 'Total Deductions', format: 'currency', minWidth: 16, sum: true },
+        { header: 'Net Pay', format: 'currency', minWidth: 14, bold: true, sum: true },
+        { header: '13th Month Accrual', format: 'currency', minWidth: 18, sum: true },
       ],
-      filteredItems.map((i) => [
+      rows: filteredItems.map((i) => [
         i.employee_code,
         i.employee_name,
         i.department,
@@ -124,8 +129,13 @@ export function PayrollTab() {
         i.total_deductions,
         i.net_pay,
         i.thirteenth_month_accrual,
-      ])
-    );
+      ]),
+      totalsLabel: `TOTALS (${filteredItems.length} ${filteredItems.length === 1 ? 'employee' : 'employees'})`,
+      cellStyle: (_rIdx, cIdx) => {
+        if (cIdx === 16) return { fillHex: 'FFECFDF5', fontHex: 'FF065F46', bold: true };
+        return null;
+      },
+    });
   };
 
   const loadRuns = async (forceSelectFirst = false) => {
@@ -469,7 +479,7 @@ export function PayrollTab() {
                 className="hris-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs"
               >
                 <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                Export CSV
+                Export Excel
               </button>
               {selectedRun.status === 'draft' && (
                 <>

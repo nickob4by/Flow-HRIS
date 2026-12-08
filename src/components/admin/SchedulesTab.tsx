@@ -14,7 +14,8 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
-import { downloadCsv, toPhtDateString } from '../../lib/format';
+import { toPhtDateString } from '../../lib/format';
+import { downloadStyledExcel } from '../../lib/excelExport';
 import { ConfirmDialog } from '../ConfirmDialog';
 import type { ShiftPreset, ShiftSchedule } from '../../../server/types';
 
@@ -323,27 +324,56 @@ export function SchedulesTab() {
     load();
   };
 
-  const handleExportCsv = () => {
-    downloadCsv(
-      `Shift_Schedule_${weekStart}_to_${weekEnd}.csv`,
-      [
-        'Employee',
-        'Department',
-        'Position',
-        ...weekDates.map((d, i) => `${DAY_NAMES[i]} (${d})`),
+  const handleExportExcel = async () => {
+    const deptSuffix = deptFilter ? ` · Department: ${deptFilter}` : '';
+    const rows = visibleEmployees.map((emp) => [
+      emp.full_name,
+      emp.department,
+      emp.position,
+      ...weekDates.map((date) => {
+        const s = scheduleMap.get(`${emp.id}::${date}`);
+        if (!s) return '';
+        if (s.is_rest_day) return 'Rest Day / OFF';
+        return `${s.label} (${formatTime12(s.shift_start)}–${formatTime12(s.shift_end)})`;
+      }),
+    ]);
+
+    const footerRow: Array<string | number> = [
+      'Daily Headcount',
+      '',
+      '',
+      ...dailyCounts.map((dc) => (dc.off > 0 ? `${dc.onDuty} In · ${dc.off} OFF` : `${dc.onDuty} In`)),
+    ];
+
+    await downloadStyledExcel({
+      filename: `Shift_Schedule_${weekStart}_to_${weekEnd}.xlsx`,
+      sheetName: 'Weekly Schedule',
+      companyName,
+      title: 'Weekly Shift Schedule',
+      subtitle: `${formatShortDate(weekStart)} – ${formatShortDate(weekEnd)}, ${weekStart.slice(0, 4)}${deptSuffix}`,
+      columns: [
+        { header: 'Employee', format: 'text', minWidth: 20, bold: true },
+        { header: 'Department', format: 'text', minWidth: 14 },
+        { header: 'Position', format: 'text', minWidth: 14 },
+        ...weekDates.map((d, i) => ({
+          header: `${DAY_NAMES[i]} (${formatShortDate(d)})`,
+          format: 'text' as const,
+          align: 'center' as const,
+          minWidth: 18,
+        })),
       ],
-      visibleEmployees.map((emp) => [
-        emp.full_name,
-        emp.department,
-        emp.position,
-        ...weekDates.map((date) => {
-          const s = scheduleMap.get(`${emp.id}::${date}`);
-          if (!s) return 'Unscheduled';
-          if (s.is_rest_day) return 'REST DAY / OFF';
-          return `${s.label} (${formatTime12(s.shift_start)}-${formatTime12(s.shift_end)})`;
-        }),
-      ])
-    );
+      rows,
+      customFooterRow: footerRow,
+      cellStyle: (_rIdx, cIdx, val) => {
+        if (cIdx < 3) return null;
+        const text = String(val ?? '');
+        if (!text) return null;
+        if (text.toLowerCase().includes('rest day')) {
+          return { fillHex: 'FFF1F5F9', fontHex: 'FF64748B', bold: false };
+        }
+        return { fillHex: 'FFECFDF5', fontHex: 'FF065F46', bold: true };
+      },
+    });
   };
 
   /** Generate a crisp 2x Retina PNG graphic ready to share in Messenger / Viber / WhatsApp */
@@ -537,11 +567,20 @@ export function SchedulesTab() {
       {/* Header + Export Actions */}
       <div className="hris-page-header flex flex-wrap items-end justify-between gap-3">
         <div>
+          <p className="print-only text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+            {companyName}
+          </p>
           <h2 className="text-xl font-bold tracking-tight text-[var(--ink)]">
             Weekly Shift Schedule
           </h2>
-          <p className="text-sm text-[var(--ink-muted)]">
+          <p className="no-print text-sm text-[var(--ink-muted)]">
             {formatShortDate(weekStart)} – {formatShortDate(weekEnd)}, {weekStart.slice(0, 4)} · Connected to Kiosk, DTR Late Computation &amp; DOLE Rest Day Pay (130%)
+          </p>
+          <p className="print-only text-xs text-[var(--ink-secondary)]">
+            Week of {formatShortDate(weekStart)} – {formatShortDate(weekEnd)}, {weekStart.slice(0, 4)}
+            {deptFilter ? ` · Department: ${deptFilter}` : ' · All Departments'}
+            {' · '}
+            {visibleEmployees.length} {visibleEmployees.length === 1 ? 'Employee' : 'Employees'}
           </p>
         </div>
 
@@ -564,11 +603,11 @@ export function SchedulesTab() {
           </button>
           <button
             type="button"
-            onClick={handleExportCsv}
+            onClick={() => void handleExportExcel()}
             className="hris-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs"
           >
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            CSV
+            Export Excel
           </button>
         </div>
       </div>
@@ -658,8 +697,8 @@ export function SchedulesTab() {
       )}
 
       {/* Mon–Sun Weekly Grid */}
-      <div className="hris-panel overflow-x-auto">
-        <table className="w-full border-collapse text-left text-xs">
+      <div className="hris-panel print-schedule-wrap overflow-x-auto">
+        <table className="print-schedule-table w-full border-collapse text-left text-xs">
           <thead className="border-b border-[var(--border)] bg-[var(--surface-subtle)]">
             <tr>
               <th className="sticky left-0 z-10 min-w-[180px] bg-[var(--surface-subtle)] px-4 py-3 font-semibold text-[var(--ink-muted)]">
@@ -683,7 +722,7 @@ export function SchedulesTab() {
                         {DAY_NAMES[idx]}
                       </span>
                       {isToday && (
-                        <span className="rounded bg-[var(--accent)] px-1.5 py-0.5 text-[10px] font-bold uppercase text-[var(--accent-ink)]">
+                        <span className="no-print rounded bg-[var(--accent)] px-1.5 py-0.5 text-[10px] font-bold uppercase text-[var(--accent-ink)]">
                           Today
                         </span>
                       )}
@@ -725,7 +764,7 @@ export function SchedulesTab() {
                         <button
                           type="button"
                           onClick={() => openCellEditor(emp, date)}
-                          className={`w-full rounded-lg border px-2.5 py-2 text-left transition hover:brightness-95 ${
+                          className={`print-schedule-cell w-full rounded-lg border px-2.5 py-2 text-left transition hover:brightness-95 ${
                             sched
                               ? cellStyles(sched.color, sched.is_rest_day)
                               : 'border-dashed border-[var(--border)] bg-transparent text-[var(--ink-muted)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-subtle)]'
@@ -743,9 +782,14 @@ export function SchedulesTab() {
                               )}
                             </>
                           ) : (
-                            <span className="block py-1 text-center text-[11px] opacity-70">
-                              + Assign
-                            </span>
+                            <>
+                              <span className="no-print block py-1 text-center text-[11px] opacity-70">
+                                + Assign
+                              </span>
+                              <span className="print-only py-1 text-center text-[11px] text-neutral-400">
+                                —
+                              </span>
+                            </>
                           )}
                         </button>
                       </td>
@@ -773,6 +817,22 @@ export function SchedulesTab() {
             </tr>
           </tfoot>
         </table>
+      </div>
+
+      {/* Print-only Manager Sign-Off Footer */}
+      <div className="print-only mt-8 pt-4">
+        <div className="grid grid-cols-2 gap-16 text-xs text-neutral-700">
+          <div>
+            <p className="font-semibold">Prepared by:</p>
+            <div className="mt-8 border-b border-neutral-400" />
+            <p className="mt-1 text-[10px] text-neutral-500">Name &amp; Signature / Date</p>
+          </div>
+          <div>
+            <p className="font-semibold">Approved by:</p>
+            <div className="mt-8 border-b border-neutral-400" />
+            <p className="mt-1 text-[10px] text-neutral-500">Manager / HR Signature / Date</p>
+          </div>
+        </div>
       </div>
 
       {/* Cell Shift Assignment Modal (1-Click Premade Options) */}
