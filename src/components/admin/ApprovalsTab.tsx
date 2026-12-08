@@ -32,6 +32,7 @@ interface UnifiedRequest {
   rangeEnd: string;
   subDetail: string;
   reason: string;
+  proofImage?: string;
   status: RequestStatus;
   createdAt: string;
 }
@@ -55,6 +56,7 @@ export function ApprovalsTab({ onDecision }: ApprovalsTabProps) {
   );
   const [revokeTarget, setRevokeTarget] = useState<UnifiedRequest | null>(null);
   const [revoking, setRevoking] = useState(false);
+  const [proofPreview, setProofPreview] = useState<UnifiedRequest | null>(null);
   const [loading, setLoading] = useState(true);
   const [kindFilter, setKindFilter] = useState<'all' | RequestKind>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | RequestStatus>('all');
@@ -97,6 +99,7 @@ export function ApprovalsTab({ onDecision }: ApprovalsTabProps) {
         ? `${FIELD_LABELS[c.field]} → ${c.requested_time} PHT`
         : FIELD_LABELS[c.field],
       reason: c.reason,
+      proofImage: c.proof_image || '',
       status: c.status,
       createdAt: c.created_at,
     }));
@@ -368,6 +371,24 @@ export function ApprovalsTab({ onDecision }: ApprovalsTabProps) {
                   </td>
                   <td className="px-4 py-3.5 text-xs text-[var(--ink-secondary)] max-w-[260px]">
                     <p className="line-clamp-2">{row.reason || '—'}</p>
+                    {row.proofImage ? (
+                      <button
+                        type="button"
+                        onClick={() => setProofPreview(row)}
+                        className="mt-1.5 inline-flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] p-1 pr-2.5 text-[11px] font-semibold text-[var(--ink)] transition hover:border-[var(--accent)]/50 hover:bg-[var(--surface-hover)]"
+                      >
+                        <img
+                          src={row.proofImage}
+                          alt={`Proof for ${row.employeeName}`}
+                          className="h-7 w-7 rounded object-cover"
+                        />
+                        <span>View proof</span>
+                      </button>
+                    ) : row.kind === 'correction' ? (
+                      <span className="mt-1 inline-block text-[11px] text-[var(--ink-muted)]">
+                        No proof attached
+                      </span>
+                    ) : null}
                   </td>
                   <td className="px-4 py-3.5 whitespace-nowrap">
                     <span
@@ -437,7 +458,7 @@ export function ApprovalsTab({ onDecision }: ApprovalsTabProps) {
                 revokeTarget.kind === 'leave' && revokeTarget.status === 'approved'
                   ? ' Deducted leave credits will be automatically refunded.'
                   : revokeTarget.kind === 'correction' && revokeTarget.status === 'approved'
-                    ? ' Any timestamp already applied in DTR can be adjusted in DTR & Attendance.'
+                    ? ' If the employee needs a different timestamp, ask them to submit a new DTR correction request.'
                     : ''
               }`
             : ''
@@ -447,6 +468,55 @@ export function ApprovalsTab({ onDecision }: ApprovalsTabProps) {
         onConfirm={confirmRevoke}
         onCancel={() => setRevokeTarget(null)}
       />
+
+      {proofPreview && proofPreview.proofImage && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="approval-proof-title"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setProofPreview(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+        >
+          <div className="hris-panel flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-[var(--border)] px-5 py-3.5">
+              <div className="min-w-0">
+                <h3 id="approval-proof-title" className="text-sm font-bold text-[var(--ink)]">
+                  Proof Photo — {proofPreview.employeeName}
+                </h3>
+                <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                  <span className="font-mono font-semibold text-[var(--ink-secondary)]">
+                    {proofPreview.dateDetail}
+                  </span>{' '}
+                  · {proofPreview.subDetail}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setProofPreview(null)}
+                aria-label="Close proof photo"
+                className="rounded-lg p-1.5 text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="flex flex-1 items-center justify-center overflow-auto bg-black/90 p-3">
+              <img
+                src={proofPreview.proofImage}
+                alt={`Proof photo for ${proofPreview.employeeName}`}
+                className="max-h-[70vh] w-auto max-w-full rounded-lg object-contain"
+              />
+            </div>
+            {proofPreview.reason && (
+              <div className="border-t border-[var(--border)] bg-[var(--surface-subtle)] px-5 py-3 text-xs text-[var(--ink-secondary)]">
+                <span className="font-semibold text-[var(--ink)]">Reason:</span>{' '}
+                {proofPreview.reason}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

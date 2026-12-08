@@ -202,6 +202,13 @@ const MIGRATIONS: Migration[] = [
       ensureColumn('settings', 'monthly_cutoff_start_day', 'INTEGER NOT NULL DEFAULT 1');
     },
   },
+  {
+    version: 6,
+    name: 'time_correction_proof_image',
+    up: () => {
+      ensureColumn('time_correction_requests', 'proof_image', "TEXT NOT NULL DEFAULT ''");
+    },
+  },
 ];
 
 function runMigrations(): void {
@@ -358,6 +365,7 @@ export function initDatabase(): void {
       field TEXT NOT NULL,
       requested_time TEXT NOT NULL DEFAULT '',
       reason TEXT NOT NULL DEFAULT '',
+      proof_image TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL DEFAULT 'pending',
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );

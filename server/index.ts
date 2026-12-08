@@ -54,7 +54,25 @@ app.use(
     },
   })
 );
+app.use(['/api/kiosk/time-correction', '/api/kiosk/requests/update'], express.json({ limit: '1.5mb' }));
 app.use(express.json({ limit: '256kb' }));
+
+const PROOF_IMAGE_DATA_URL_RE = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/]+=*$/;
+const MAX_PROOF_IMAGE_CHARS = 1_000_000;
+
+function validateProofImage(value: unknown): { ok: true; value: string } | { ok: false; error: string } {
+  if (typeof value !== 'string' || !value.trim()) {
+    return { ok: false, error: 'Please attach a proof photo before submitting.' };
+  }
+  const trimmed = value.trim();
+  if (trimmed.length > MAX_PROOF_IMAGE_CHARS) {
+    return { ok: false, error: 'Proof photo is too large. Please choose a smaller image.' };
+  }
+  if (!PROOF_IMAGE_DATA_URL_RE.test(trimmed)) {
+    return { ok: false, error: 'Proof photo must be a valid JPG, PNG, or WebP image.' };
+  }
+  return { ok: true, value: trimmed };
+}
 
 const PORT = Number(process.env.PORT ?? 3001);
 
@@ -604,13 +622,14 @@ app.post('/api/kiosk/overtime', (req: Request, res: Response) => {
 });
 
 app.post('/api/kiosk/time-correction', (req: Request, res: Response) => {
-  const { employee_id, pin, work_date, field, requested_time, reason } = req.body as {
+  const { employee_id, pin, work_date, field, requested_time, reason, proof_image } = req.body as {
     employee_id?: number;
     pin?: string;
     work_date?: string;
     field?: string;
     requested_time?: string;
     reason?: string;
+    proof_image?: string;
   };
 
   const emp = authenticateKioskEmployee(req, res, employee_id, pin);
@@ -627,10 +646,23 @@ app.post('/api/kiosk/time-correction', (req: Request, res: Response) => {
     return;
   }
 
+  const proofCheck = validateProofImage(proof_image);
+  if (!proofCheck.ok) {
+    res.status(400).json({ error: proofCheck.error });
+    return;
+  }
+
   db.prepare(
-    `INSERT INTO time_correction_requests (employee_id, work_date, field, requested_time, reason)
-     VALUES (?, ?, ?, ?, ?)`
-  ).run(emp.id, work_date, field, field === 'clear_time_out' ? '' : requested_time ?? '', reason.trim());
+    `INSERT INTO time_correction_requests (employee_id, work_date, field, requested_time, reason, proof_image)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  ).run(
+    emp.id,
+    work_date,
+    field,
+    field === 'clear_time_out' ? '' : requested_time ?? '',
+    reason.trim(),
+    proofCheck.value
+  );
 
   res.status(201).json({ message: 'DTR correction request submitted for HR approval.' });
 });
@@ -775,6 +807,7 @@ app.post('/api/kiosk/requests/update', (req: Request, res: Response) => {
     field,
     requested_time,
     reason,
+    proof_image,
   } = req.body as {
     employee_id?: number;
     pin?: string;
@@ -788,6 +821,7 @@ app.post('/api/kiosk/requests/update', (req: Request, res: Response) => {
     field?: string;
     requested_time?: string;
     reason?: string;
+    proof_image?: string;
   };
 
   const emp = authenticateKioskEmployee(req, res, employee_id, pin);
@@ -921,8 +955,8 @@ app.post('/api/kiosk/requests/update', (req: Request, res: Response) => {
 
   if (kind === 'correction') {
     const existing = db
-      .prepare('SELECT id, status FROM time_correction_requests WHERE id = ? AND employee_id = ?')
-      .get(targetId, emp.id) as { id: number; status: string } | undefined;
+      .prepare('SELECT id, status, proof_image FROM time_correction_requests WHERE id = ? AND employee_id = ?')
+      .get(targetId, emp.id) as { id: number; status: string; proof_image: string } | undefined;
     if (!existing) {
       res.status(404).json({ error: 'DTR correction request not found.' });
       return;
@@ -944,15 +978,23 @@ app.post('/api/kiosk/requests/update', (req: Request, res: Response) => {
       return;
     }
 
+    const nextProofCandidate = proof_image !== undefined ? proof_image : existing.proof_image;
+    const proofCheck = validateProofImage(nextProofCandidate);
+    if (!proofCheck.ok) {
+      res.status(400).json({ error: proofCheck.error });
+      return;
+    }
+
     db.prepare(
       `UPDATE time_correction_requests
-       SET work_date = ?, field = ?, requested_time = ?, reason = ?
+       SET work_date = ?, field = ?, requested_time = ?, reason = ?, proof_image = ?
        WHERE id = ? AND employee_id = ? AND status = 'pending'`
     ).run(
       work_date,
       field,
       field === 'clear_time_out' ? '' : requested_time ?? '',
       cleanReason,
+      proofCheck.value,
       targetId,
       emp.id
     );
@@ -1653,80 +1695,11 @@ app.get('/api/admin/attendance', requireAdmin, (req: AuthedRequest, res: Respons
   });
 });
 
-app.put('/api/admin/attendance/:id', requireAdmin, (req: AuthedRequest, res: Response) => {
-  const id = Number(req.params.id);
-  const existing = db
-    .prepare('SELECT * FROM attendance_logs WHERE id = ?')
-    .get(id) as unknown as AttendanceLog | undefined;
-
-  if (!existing) {
-    res.status(404).json({ error: 'Attendance log not found.' });
-    return;
-  }
-
-  if (isRangeInFinalizedPayroll(existing.work_date)) {
-    res.status(409).json({
-      error: 'Cannot edit attendance — this date falls within a finalized payroll cutoff.',
-    });
-    return;
-  }
-
-  const emp = db
-    .prepare('SELECT * FROM employees WHERE id = ?')
-    .get(existing.employee_id) as unknown as Employee;
-  const settings = getSettings();
-  const effectiveShift = getEffectiveShift(emp, existing.work_date);
-
-  const { time_in, break_out, break_in, time_out, notes } = req.body as {
-    time_in?: string | null;
-    break_out?: string | null;
-    break_in?: string | null;
-    time_out?: string | null;
-    notes?: string;
-  };
-
-  const nextIn = time_in !== undefined ? time_in || null : existing.time_in;
-  const nextBreakOut = break_out !== undefined ? break_out || null : existing.break_out;
-  const nextBreakIn = break_in !== undefined ? break_in || null : existing.break_in;
-  const nextOut = time_out !== undefined ? time_out || null : existing.time_out;
-
-  const metrics = computeAttendanceMetrics(
-    existing.work_date,
-    nextIn,
-    nextBreakOut,
-    nextBreakIn,
-    nextOut,
-    effectiveShift,
-    settings
-  );
-
-  db.prepare(
-    `
-    UPDATE attendance_logs
-    SET time_in = ?, break_out = ?, break_in = ?, time_out = ?,
-        break_minutes = ?, regular_hours = ?, overtime_hours = ?,
-        night_diff_hours = ?, late_minutes = ?, undertime_minutes = ?,
-        status = ?, notes = ?
-    WHERE id = ?
-    `
-  ).run(
-    nextIn,
-    nextBreakOut,
-    nextBreakIn,
-    nextOut,
-    metrics.break_minutes,
-    metrics.regular_hours,
-    metrics.overtime_hours,
-    metrics.night_diff_hours,
-    metrics.late_minutes,
-    metrics.undertime_minutes,
-    metrics.status,
-    notes ?? existing.notes,
-    id
-  );
-
-  const updated = db.prepare('SELECT * FROM attendance_logs WHERE id = ?').get(id);
-  res.json({ log: updated });
+app.put('/api/admin/attendance/:id', requireAdmin, (_req: AuthedRequest, res: Response) => {
+  res.status(403).json({
+    error:
+      'Direct DTR editing is disabled. Employees must submit a DTR correction request with proof for approval.',
+  });
 });
 
 // --- LEAVE & OVERTIME REQUESTS ---

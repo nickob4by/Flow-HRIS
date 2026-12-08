@@ -13,6 +13,7 @@ import {
   CalendarClock,
   CalendarDays,
   CalendarPlus,
+  Camera,
   ClipboardList,
   Clock,
   Coffee,
@@ -26,10 +27,13 @@ import {
   Plus,
   Search,
   ShieldCheck,
+  Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatDurationMinutes, formatTimePht, toPhtDateString } from '../lib/format';
+import { compressProofImage } from '../lib/imageProof';
 import { NotificationBanner } from './NotificationBanner';
 import { ThemeToggle } from './ThemeToggle';
 import type {
@@ -253,9 +257,14 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
     field: CorrectionField;
     requested_time: string;
     reason: string;
+    proof_image: string;
   } | null>(null);
   const [editReqSaving, setEditReqSaving] = useState(false);
   const [editReqError, setEditReqError] = useState('');
+  const [editProofLoading, setEditProofLoading] = useState(false);
+  const [editDragActive, setEditDragActive] = useState(false);
+  const editProofInputRef = useRef<HTMLInputElement | null>(null);
+  const [previewProofUrl, setPreviewProofUrl] = useState<string | null>(null);
   const [punchMessage, setPunchMessage] = useState('');
   const [punchAlerts, setPunchAlerts] = useState<string[]>([]);
   const [punchError, setPunchError] = useState('');
@@ -279,6 +288,12 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
   const [corrField, setCorrField] = useState<CorrectionField>('time_out');
   const [corrTime, setCorrTime] = useState('18:00');
   const [corrReason, setCorrReason] = useState('');
+  const [corrProof, setCorrProof] = useState('');
+  const [corrProofName, setCorrProofName] = useState('');
+  const [corrProofKb, setCorrProofKb] = useState<number | null>(null);
+  const [corrProofLoading, setCorrProofLoading] = useState(false);
+  const [corrDragActive, setCorrDragActive] = useState(false);
+  const corrProofInputRef = useRef<HTMLInputElement | null>(null);
   const [corrSubmitting, setCorrSubmitting] = useState(false);
   const [corrError, setCorrError] = useState('');
   const [dtrNotice, setDtrNotice] = useState('');
@@ -627,6 +642,7 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
         field: 'time_out',
         requested_time: '18:00',
         reason: l.reason,
+        proof_image: '',
       });
     } else if (kind === 'overtime') {
       const o = myRequests.overtimes.find((x) => x.id === id);
@@ -642,6 +658,7 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
         field: 'time_out',
         requested_time: '18:00',
         reason: o.reason,
+        proof_image: '',
       });
     } else {
       const c = myRequests.corrections.find((x) => x.id === id);
@@ -657,13 +674,33 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
         field: c.field,
         requested_time: c.requested_time || '18:00',
         reason: c.reason,
+        proof_image: c.proof_image ?? '',
       });
+    }
+  };
+
+  const handleSelectEditProof = async (file: File | null) => {
+    if (!file || !editReqModal) return;
+    setEditProofLoading(true);
+    setEditReqError('');
+    try {
+      const { dataUrl } = await compressProofImage(file);
+      setEditReqModal((prev) => (prev ? { ...prev, proof_image: dataUrl } : prev));
+    } catch (err) {
+      setEditReqError((err as Error).message);
+    } finally {
+      setEditProofLoading(false);
+      if (editProofInputRef.current) editProofInputRef.current.value = '';
     }
   };
 
   const handleSaveEditMyRequest = async (e: FormEvent) => {
     e.preventDefault();
     if (!session || !editReqModal) return;
+    if (editReqModal.kind === 'correction' && !editReqModal.proof_image) {
+      setEditReqError('Please attach a proof photo before saving.');
+      return;
+    }
     setEditReqSaving(true);
     setEditReqError('');
     try {
@@ -683,6 +720,9 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
           requested_time:
             editReqModal.field === 'clear_time_out' ? '' : editReqModal.requested_time,
           reason: editReqModal.reason.trim(),
+          ...(editReqModal.kind === 'correction'
+            ? { proof_image: editReqModal.proof_image }
+            : {}),
         }),
       });
       setEditReqModal(null);
@@ -740,6 +780,7 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
       dateLabel: string;
       detail: string;
       reason: string;
+      proofImage?: string;
       status: 'pending' | 'approved' | 'rejected';
       createdAt: string;
     }> = [
@@ -773,6 +814,7 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
         dateLabel: c.work_date,
         detail: c.field === 'clear_time_out' ? 'Clear punch' : c.requested_time,
         reason: c.reason,
+        proofImage: c.proof_image || '',
         status: c.status,
         createdAt: c.created_at,
       })),
@@ -894,8 +936,30 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
       setCorrTime('09:00');
     }
     setCorrReason('');
+    setCorrProof('');
+    setCorrProofName('');
+    setCorrProofKb(null);
+    setCorrProofLoading(false);
+    if (corrProofInputRef.current) corrProofInputRef.current.value = '';
     setCorrError('');
     setCorrModalOpen(true);
+  };
+
+  const handleSelectCorrProof = async (file: File | null) => {
+    if (!file) return;
+    setCorrProofLoading(true);
+    setCorrError('');
+    try {
+      const { dataUrl, approxKb } = await compressProofImage(file);
+      setCorrProof(dataUrl);
+      setCorrProofName(file.name);
+      setCorrProofKb(approxKb);
+    } catch (err) {
+      setCorrError((err as Error).message);
+    } finally {
+      setCorrProofLoading(false);
+      if (corrProofInputRef.current) corrProofInputRef.current.value = '';
+    }
   };
 
   const handleCorrectionFieldChange = (nextField: CorrectionField) => {
@@ -914,6 +978,10 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
   const handleSubmitCorrection = async (e: FormEvent) => {
     e.preventDefault();
     if (!session) return;
+    if (!corrProof) {
+      setCorrError('Please attach a proof photo before submitting.');
+      return;
+    }
     setCorrSubmitting(true);
     setCorrError('');
     try {
@@ -926,6 +994,7 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
           field: corrField,
           requested_time: corrField === 'clear_time_out' ? '' : corrTime,
           reason: corrReason.trim(),
+          proof_image: corrProof,
         }),
       });
       setCorrModalOpen(false);
@@ -2453,6 +2522,20 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                                       {item.reason}
                                     </p>
                                   )}
+                                  {item.proofImage && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setPreviewProofUrl(item.proofImage!)}
+                                      className="mt-1 inline-flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] p-1 pr-2.5 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:border-[var(--accent)]/40 hover:text-[var(--ink)]"
+                                    >
+                                      <img
+                                        src={item.proofImage}
+                                        alt="Attached proof"
+                                        className="h-7 w-7 rounded object-cover"
+                                      />
+                                      <span>View proof photo</span>
+                                    </button>
+                                  )}
                                 </div>
 
                                 <div className="flex shrink-0 items-center gap-2">
@@ -2858,6 +2941,127 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                         />
                       </div>
                     )}
+                    <div>
+                      <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                        Proof Photo <span className="text-[var(--danger)]">*</span>
+                      </label>
+                      <input
+                        ref={editProofInputRef}
+                        type="file"
+                        accept="image/*"
+                        onChange={(e) => void handleSelectEditProof(e.target.files?.[0] ?? null)}
+                        className="sr-only"
+                      />
+                      {editReqModal.proof_image ? (
+                        <div
+                          onDragEnter={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setEditDragActive(true);
+                          }}
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            if (!editDragActive) setEditDragActive(true);
+                          }}
+                          onDragLeave={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                              setEditDragActive(false);
+                            }
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setEditDragActive(false);
+                            if (!editProofLoading) {
+                              void handleSelectEditProof(e.dataTransfer.files?.[0] ?? null);
+                            }
+                          }}
+                          className={`mt-1.5 flex items-center gap-3 rounded-xl border p-2.5 transition ${
+                            editDragActive
+                              ? 'border-dashed border-[var(--accent)] bg-[var(--accent-soft)]'
+                              : 'border-[var(--border)] bg-[var(--surface-subtle)]'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setPreviewProofUrl(editReqModal.proof_image)}
+                            className="shrink-0 overflow-hidden rounded-lg border border-[var(--border)]"
+                            title="Preview proof photo"
+                          >
+                            <img
+                              src={editReqModal.proof_image}
+                              alt="Proof preview"
+                              className="h-14 w-14 object-cover"
+                            />
+                          </button>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-semibold text-[var(--ink)]">
+                              {editDragActive ? 'Drop photo to replace' : 'Proof photo attached'}
+                            </p>
+                            <p className="text-[11px] text-[var(--ink-muted)]">
+                              Click thumbnail to preview, or drag a new photo here to replace.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={editProofLoading}
+                            onClick={() => editProofInputRef.current?.click()}
+                            className="hris-btn-secondary inline-flex shrink-0 items-center gap-1.5 px-2.5 py-1.5 text-xs"
+                          >
+                            <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                            {editProofLoading ? 'Loading...' : 'Replace'}
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={editProofLoading}
+                          onClick={() => editProofInputRef.current?.click()}
+                          onDragEnter={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setEditDragActive(true);
+                          }}
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            if (!editDragActive) setEditDragActive(true);
+                          }}
+                          onDragLeave={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                              setEditDragActive(false);
+                            }
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setEditDragActive(false);
+                            if (!editProofLoading) {
+                              void handleSelectEditProof(e.dataTransfer.files?.[0] ?? null);
+                            }
+                          }}
+                          className={`mt-1.5 flex w-full flex-col items-center justify-center gap-1 rounded-xl border border-dashed px-4 py-4 text-center text-xs font-semibold transition disabled:opacity-50 ${
+                            editDragActive
+                              ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                              : 'border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--ink-secondary)] hover:border-[var(--accent)] hover:text-[var(--ink)]'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-1.5">
+                            <Camera className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                            {editProofLoading
+                              ? 'Processing photo...'
+                              : editDragActive
+                                ? 'Drop proof photo here'
+                                : 'Drag & drop or click to upload'}
+                          </span>
+                        </button>
+                      )}
+                    </div>
                   </>
                 )}
 
@@ -2887,7 +3091,12 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                 </button>
                 <button
                   type="submit"
-                  disabled={editReqSaving || !editReqModal.reason.trim()}
+                  disabled={
+                    editReqSaving ||
+                    editProofLoading ||
+                    !editReqModal.reason.trim() ||
+                    (editReqModal.kind === 'correction' && !editReqModal.proof_image)
+                  }
                   className="hris-btn-primary px-4 py-2 text-xs"
                 >
                   {editReqSaving ? 'Saving...' : 'Save Changes'}
@@ -3019,6 +3228,144 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                 />
               </div>
 
+              <div>
+                <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                  Proof Photo <span className="text-[var(--danger)]">*</span>
+                </label>
+                <input
+                  ref={corrProofInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={(e) => void handleSelectCorrProof(e.target.files?.[0] ?? null)}
+                  className="sr-only"
+                />
+                {corrProof ? (
+                  <div
+                    onDragEnter={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setCorrDragActive(true);
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (!corrDragActive) setCorrDragActive(true);
+                    }}
+                    onDragLeave={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                        setCorrDragActive(false);
+                      }
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setCorrDragActive(false);
+                      if (!corrProofLoading) {
+                        void handleSelectCorrProof(e.dataTransfer.files?.[0] ?? null);
+                      }
+                    }}
+                    className={`mt-1.5 flex items-center gap-3 rounded-xl border p-2.5 transition ${
+                      corrDragActive
+                        ? 'border-dashed border-[var(--accent)] bg-[var(--accent-soft)]'
+                        : 'border-[var(--border)] bg-[var(--surface-subtle)]'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setPreviewProofUrl(corrProof)}
+                      className="shrink-0 overflow-hidden rounded-lg border border-[var(--border)]"
+                      title="Preview proof photo"
+                    >
+                      <img
+                        src={corrProof}
+                        alt="Proof preview"
+                        className="h-14 w-14 object-cover"
+                      />
+                    </button>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-xs font-semibold text-[var(--ink)]">
+                        {corrDragActive ? 'Drop photo to replace' : corrProofName || 'Proof photo'}
+                      </p>
+                      <p className="text-[11px] text-[var(--ink-muted)]">
+                        {corrProofKb ? `Ready (~${corrProofKb} KB)` : 'Ready to attach'} · drag a new photo to replace
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={corrProofLoading}
+                        onClick={() => corrProofInputRef.current?.click()}
+                        className="hris-btn-secondary px-2.5 py-1.5 text-xs"
+                      >
+                        Replace
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCorrProof('');
+                          setCorrProofName('');
+                          setCorrProofKb(null);
+                        }}
+                        aria-label="Remove proof photo"
+                        className="rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] p-1.5 text-[var(--danger)] transition hover:brightness-95"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={corrProofLoading}
+                    onClick={() => corrProofInputRef.current?.click()}
+                    onDragEnter={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setCorrDragActive(true);
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (!corrDragActive) setCorrDragActive(true);
+                    }}
+                    onDragLeave={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                        setCorrDragActive(false);
+                      }
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setCorrDragActive(false);
+                      if (!corrProofLoading) {
+                        void handleSelectCorrProof(e.dataTransfer.files?.[0] ?? null);
+                      }
+                    }}
+                    className={`mt-1.5 flex w-full flex-col items-center justify-center gap-1 rounded-xl border border-dashed px-4 py-4 text-center transition disabled:opacity-50 ${
+                      corrDragActive
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                        : 'border-[var(--border)] bg-[var(--surface-subtle)] hover:border-[var(--accent)] hover:bg-[var(--surface-hover)]'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
+                      <Camera className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+                      {corrProofLoading
+                        ? 'Processing photo...'
+                        : corrDragActive
+                          ? 'Drop proof photo here'
+                          : 'Drag & drop or click to upload'}
+                    </span>
+                    <span className="text-[11px] text-[var(--ink-muted)]">
+                      Take a photo, pick from gallery, or drop an image (screenshot, shift photo, or manager note)
+                    </span>
+                  </button>
+                )}
+              </div>
+
               <div className="flex justify-end gap-2 border-t border-[var(--border)] pt-3">
                 <button
                   type="button"
@@ -3029,7 +3376,7 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                 </button>
                 <button
                   type="submit"
-                  disabled={corrSubmitting}
+                  disabled={corrSubmitting || corrProofLoading || !corrProof || !corrReason.trim()}
                   className="hris-btn-primary px-5 py-2 text-sm"
                 >
                   {corrSubmitting ? 'Sending...' : 'Submit Edit Request'}
@@ -3152,6 +3499,34 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* Proof Photo Lightbox */}
+      {previewProofUrl && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Proof photo preview"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setPreviewProofUrl(null);
+          }}
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+        >
+          <div className="relative max-h-[90vh] max-w-3xl overflow-hidden rounded-2xl border border-white/15 bg-[var(--surface)] shadow-2xl">
+            <button
+              type="button"
+              onClick={() => setPreviewProofUrl(null)}
+              aria-label="Close proof preview"
+              className="absolute right-3 top-3 z-10 rounded-full bg-black/65 p-2 text-white transition hover:bg-black/85"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+            <img
+              src={previewProofUrl}
+              alt="DTR correction proof"
+              className="max-h-[85vh] w-auto max-w-full object-contain"
+            />
           </div>
         </div>
       )}

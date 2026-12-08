@@ -118,6 +118,7 @@ export interface TimeCorrectionRequest {
   field: CorrectionField;
   requested_time: string; // HH:MM (empty if clear_time_out)
   reason: string;
+  proof_image?: string;
   status: RequestStatus;
   created_at: string;
 }

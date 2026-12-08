@@ -1,10 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Calendar,
+  Check,
   Download,
-  Edit2,
-  RotateCcw,
   Search,
   Users,
   X,
@@ -12,24 +11,33 @@ import {
 import { apiFetch } from '../../lib/api';
 import { downloadCsv, formatDurationMinutes, formatTimePht, toPhtDateString } from '../../lib/format';
 import { NotificationBanner } from '../NotificationBanner';
-import type { AttendanceLog, Employee } from '../../../server/types';
+import type {
+  AttendanceLog,
+  Employee,
+  LeaveRequest,
+  OvertimeRequest,
+  TimeCorrectionRequest,
+} from '../../../server/types';
 
-function isoToPhtHHMM(iso: string | null): string {
-  if (!iso) return '';
-  const d = new Date(Date.parse(iso) + 8 * 3600 * 1000);
-  if (Number.isNaN(d.getTime())) return '';
-  return d.toISOString().slice(11, 16);
-}
+const CORRECTION_FIELD_LABELS: Record<TimeCorrectionRequest['field'], string> = {
+  clear_time_out: 'Clear Accidental Time Out',
+  time_in: 'Fix Time In',
+  break_out: 'Fix Break Out',
+  break_in: 'Fix Break In',
+  time_out: 'Fix Time Out',
+};
 
-function phtHHMMToIso(workDate: string, hhmm: string, refTimeInIso: string | null): string | null {
-  if (!hhmm) return null;
-  const [y, m, d] = workDate.split('-').map(Number);
-  const [hh, mm] = hhmm.split(':').map(Number);
-  let ms = Date.UTC(y, m - 1, d, hh - 8, mm, 0, 0);
-  if (refTimeInIso && ms < Date.parse(refTimeInIso)) {
-    ms += 24 * 3600 * 1000;
-  }
-  return new Date(ms).toISOString();
+interface PendingRequestItem {
+  uid: string;
+  id: number;
+  employeeId: number;
+  kind: 'correction' | 'leave' | 'overtime';
+  typeLabel: string;
+  dateLabel: string;
+  detail: string;
+  reason: string;
+  proofImage?: string;
+  createdAt: string;
 }
 
 function formatDateWithWeekday(isoDate: string): { date: string; weekday: string } {
@@ -62,9 +70,10 @@ interface EmployeeDtrSummary {
   nightDiffHours: number;
   lateMinutes: number;
   openCount: number;
-  autoBreakCount: number;
-  undertimeCount: number;
-  unapprovedOtCount: number;
+  pendingRequests: PendingRequestItem[];
+  pendingCorrectionCount: number;
+  pendingLeaveCount: number;
+  pendingOtCount: number;
   alertCount: number;
 }
 
@@ -77,6 +86,13 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
   const [logs, setLogs] = useState<AttendanceLog[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [approvedOt, setApprovedOt] = useState<ApprovedOtRow[]>([]);
+  const [pendingRequests, setPendingRequests] = useState<PendingRequestItem[]>([]);
+  const [decidingUid, setDecidingUid] = useState<string | null>(null);
+  const [alertNotice, setAlertNotice] = useState<{
+    variant: 'success' | 'error';
+    message: string;
+  } | null>(null);
+  const [proofPreview, setProofPreview] = useState<PendingRequestItem | null>(null);
   const [policy, setPolicy] = useState<AttendancePolicy>({
     auto_deduct_break: true,
     require_approved_ot: true,
@@ -95,15 +111,6 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [loading, setLoading] = useState(true);
   const highlightedRowRef = useRef<HTMLTableRowElement | null>(null);
-
-  // Admin Direct DTR Edit modal state
-  const [editingLog, setEditingLog] = useState<AttendanceLog | null>(null);
-  const [editIn, setEditIn] = useState('');
-  const [editBreakOut, setEditBreakOut] = useState('');
-  const [editBreakIn, setEditBreakIn] = useState('');
-  const [editOut, setEditOut] = useState('');
-  const [editNotes, setEditNotes] = useState('');
-  const [saving, setSaving] = useState(false);
 
   const applyPreset = (preset: 'today' | '7d' | 'cutoff' | 'month') => {
     const todayStr = toPhtDateString();
@@ -139,7 +146,7 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
       if (start) params.set('start', start);
       if (end) params.set('end', end);
 
-      const [logsRes, empRes] = await Promise.all([
+      const [logsRes, empRes, reqRes] = await Promise.all([
         apiFetch<{
           logs: AttendanceLog[];
           approved_ot?: ApprovedOtRow[];
@@ -148,11 +155,64 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
           auth: true,
         }),
         apiFetch<{ employees: Employee[] }>('/api/admin/employees', { auth: true }),
+        apiFetch<{
+          leaves: LeaveRequest[];
+          overtimes: OvertimeRequest[];
+          corrections: TimeCorrectionRequest[];
+        }>('/api/admin/requests', { auth: true }),
       ]);
       setLogs(logsRes.logs);
       setApprovedOt(logsRes.approved_ot ?? []);
       if (logsRes.policy) setPolicy(logsRes.policy);
       setEmployees(empRes.employees);
+
+      const pendingItems: PendingRequestItem[] = [
+        ...(reqRes.corrections ?? [])
+          .filter((c) => c.status === 'pending')
+          .map((c) => ({
+            uid: `corr-${c.id}`,
+            id: c.id,
+            employeeId: c.employee_id,
+            kind: 'correction' as const,
+            typeLabel: 'DTR Correction',
+            dateLabel: c.work_date,
+            detail: c.requested_time
+              ? `${CORRECTION_FIELD_LABELS[c.field]} → ${c.requested_time} PHT`
+              : CORRECTION_FIELD_LABELS[c.field],
+            reason: c.reason,
+            proofImage: c.proof_image || '',
+            createdAt: c.created_at,
+          })),
+        ...(reqRes.leaves ?? [])
+          .filter((l) => l.status === 'pending')
+          .map((l) => ({
+            uid: `leave-${l.id}`,
+            id: l.id,
+            employeeId: l.employee_id,
+            kind: 'leave' as const,
+            typeLabel: `Leave · ${l.leave_type}`,
+            dateLabel:
+              l.start_date === l.end_date ? l.start_date : `${l.start_date} → ${l.end_date}`,
+            detail: `${l.days} ${l.days === 1 ? 'day' : 'days'}`,
+            reason: l.reason,
+            createdAt: l.created_at,
+          })),
+        ...(reqRes.overtimes ?? [])
+          .filter((o) => o.status === 'pending')
+          .map((o) => ({
+            uid: `ot-${o.id}`,
+            id: o.id,
+            employeeId: o.employee_id,
+            kind: 'overtime' as const,
+            typeLabel: 'Overtime',
+            dateLabel: o.work_date,
+            detail: `+${o.hours}h OT`,
+            reason: o.reason,
+            createdAt: o.created_at,
+          })),
+      ].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+      setPendingRequests(pendingItems);
     } finally {
       setLoading(false);
     }
@@ -225,17 +285,21 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
       byEmp.set(log.employee_id, arr);
     }
 
+    const pendingByEmp = new Map<number, PendingRequestItem[]>();
+    for (const req of pendingRequests) {
+      const arr = pendingByEmp.get(req.employeeId) ?? [];
+      arr.push(req);
+      pendingByEmp.set(req.employeeId, arr);
+    }
+
     return activeEmployees.map((emp) => {
       const empLogs = byEmp.get(emp.id) ?? [];
+      const empPending = pendingByEmp.get(emp.id) ?? [];
       let regularHours = 0;
       let overtimeHours = 0;
       let nightDiffHours = 0;
       let lateMinutes = 0;
       let openCount = 0;
-      let autoBreakCount = 0;
-      let undertimeCount = 0;
-      let unapprovedOtCount = 0;
-      let alertCount = 0;
 
       for (const l of empLogs) {
         regularHours += l.regular_hours;
@@ -244,10 +308,15 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
         lateMinutes += l.late_minutes;
         const flags = getLogFlags(l);
         if (flags.openPunch) openCount += 1;
-        if (flags.autoBreak) autoBreakCount += 1;
-        if (flags.undertime) undertimeCount += 1;
-        if (flags.unapprovedOt) unapprovedOtCount += 1;
-        if (flags.hasAlert) alertCount += 1;
+      }
+
+      let pendingCorrectionCount = 0;
+      let pendingLeaveCount = 0;
+      let pendingOtCount = 0;
+      for (const r of empPending) {
+        if (r.kind === 'correction') pendingCorrectionCount += 1;
+        else if (r.kind === 'leave') pendingLeaveCount += 1;
+        else pendingOtCount += 1;
       }
 
       return {
@@ -259,13 +328,14 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
         nightDiffHours,
         lateMinutes,
         openCount,
-        autoBreakCount,
-        undertimeCount,
-        unapprovedOtCount,
-        alertCount,
+        pendingRequests: empPending,
+        pendingCorrectionCount,
+        pendingLeaveCount,
+        pendingOtCount,
+        alertCount: empPending.length,
       };
     });
-  }, [activeEmployees, logs, approvedOtMap, policy.require_approved_ot]);
+  }, [activeEmployees, logs, pendingRequests, approvedOtMap, policy.require_approved_ot]);
 
   const filteredSummaries = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -305,28 +375,58 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
     setHighlightedDate(null);
   };
 
+  const handleDecidePendingRequest = async (
+    item: PendingRequestItem,
+    status: 'approved' | 'rejected'
+  ) => {
+    setDecidingUid(item.uid);
+    setAlertNotice(null);
+    const endpoint =
+      item.kind === 'correction'
+        ? `/api/admin/corrections/${item.id}`
+        : item.kind === 'leave'
+          ? `/api/admin/leaves/${item.id}`
+          : `/api/admin/overtimes/${item.id}`;
+    try {
+      await apiFetch(endpoint, {
+        method: 'PATCH',
+        auth: true,
+        body: JSON.stringify({ status }),
+      });
+      await load();
+      setAlertNotice({
+        variant: 'success',
+        message: `${item.typeLabel} (${item.dateLabel}) marked as ${status}.`,
+      });
+    } catch (err) {
+      setAlertNotice({
+        variant: 'error',
+        message: (err as Error).message,
+      });
+    } finally {
+      setDecidingUid(null);
+    }
+  };
+
   const selectedFilteredLogs = useMemo(() => {
     if (!selectedSummary) return [];
     return selectedSummary.logs.filter((l) => {
-      if (statusFilter === 'all') return true;
-      if (statusFilter === 'alerts') return getLogFlags(l).hasAlert;
+      if (statusFilter === 'all' || statusFilter === 'alerts') return true;
       if (statusFilter === 'open') return l.status === 'Clocked In' || l.status === 'On Break';
       if (statusFilter === 'edited') return Boolean(l.notes);
       return l.status === statusFilter;
     });
-  }, [selectedSummary, statusFilter, approvedOtMap, policy.require_approved_ot]);
+  }, [selectedSummary, statusFilter]);
 
   const statusCounts = useMemo(() => {
     if (!selectedSummary) {
       return { all: 0, alerts: 0, Present: 0, Late: 0, open: 0, edited: 0 };
     }
-    let alerts = 0;
     let present = 0;
     let late = 0;
     let open = 0;
     let edited = 0;
     for (const l of selectedSummary.logs) {
-      if (getLogFlags(l).hasAlert) alerts += 1;
       if (l.status === 'Present') present += 1;
       if (l.status === 'Late') late += 1;
       if (l.status === 'Clocked In' || l.status === 'On Break') open += 1;
@@ -334,55 +434,18 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
     }
     return {
       all: selectedSummary.logs.length,
-      alerts,
+      alerts: selectedSummary.alertCount,
       Present: present,
       Late: late,
       open,
       edited,
     };
-  }, [selectedSummary, approvedOtMap, policy.require_approved_ot]);
+  }, [selectedSummary]);
 
   const loggedEmployeeCount = useMemo(
     () => employeeSummaries.filter((s) => s.daysWorked > 0).length,
     [employeeSummaries]
   );
-
-  const openEdit = (log: AttendanceLog) => {
-    setEditingLog(log);
-    setEditIn(isoToPhtHHMM(log.time_in));
-    setEditBreakOut(isoToPhtHHMM(log.break_out));
-    setEditBreakIn(isoToPhtHHMM(log.break_in));
-    setEditOut(isoToPhtHHMM(log.time_out));
-    setEditNotes(log.notes || '');
-  };
-
-  const handleSaveEdit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!editingLog) return;
-    setSaving(true);
-    try {
-      const timeInIso = phtHHMMToIso(editingLog.work_date, editIn, null);
-      const breakOutIso = phtHHMMToIso(editingLog.work_date, editBreakOut, timeInIso);
-      const breakInIso = phtHHMMToIso(editingLog.work_date, editBreakIn, timeInIso);
-      const timeOutIso = phtHHMMToIso(editingLog.work_date, editOut, timeInIso);
-
-      await apiFetch(`/api/admin/attendance/${editingLog.id}`, {
-        method: 'PUT',
-        auth: true,
-        body: JSON.stringify({
-          time_in: timeInIso,
-          break_out: breakOutIso,
-          break_in: breakInIso,
-          time_out: timeOutIso,
-          notes: editNotes.trim(),
-        }),
-      });
-      setEditingLog(null);
-      await load();
-    } finally {
-      setSaving(false);
-    }
-  };
 
   const exportLogsToCsv = (filename: string, rows: AttendanceLog[]) => {
     downloadCsv(
@@ -443,7 +506,7 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
             Daily Time Record (DTR)
           </h2>
           <p className="text-sm text-[var(--ink-muted)]">
-            Review attendance logs by employee, check tardiness and open punches, and apply HR adjustments
+            Review attendance logs by employee and approve employee-submitted DTR requests
           </p>
         </div>
 
@@ -645,6 +708,12 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
                       ) : (
                         <span className="text-[var(--ink-muted)]">No punches in range</span>
                       )}
+                      {!hasLogs && alertCount > 0 && (
+                        <span className="inline-flex items-center gap-0.5 font-semibold text-[var(--danger)]">
+                          <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                          {alertCount}
+                        </span>
+                      )}
                     </div>
                   </button>
                 );
@@ -731,31 +800,40 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
                 </div>
               </div>
 
-              {/* Attendance Alerts Summary Banner (when exceptions exist) */}
+              {/* Pending Requests Alert Banner */}
               {selectedSummary.alertCount > 0 && (
                 <div className="border-b border-[var(--border)] px-5 py-3">
                   <NotificationBanner
                     variant="warning"
-                    title={`Attendance Alerts (${selectedSummary.alertCount})`}
+                    title={`Pending Requests (${selectedSummary.alertCount})`}
                     message={[
-                      selectedSummary.openCount > 0 ? `${selectedSummary.openCount} open punch` : '',
-                      selectedSummary.autoBreakCount > 0
-                        ? `${selectedSummary.autoBreakCount} auto-deducted break`
+                      selectedSummary.pendingCorrectionCount > 0
+                        ? `${selectedSummary.pendingCorrectionCount} DTR correction`
                         : '',
-                      selectedSummary.undertimeCount > 0
-                        ? `${selectedSummary.undertimeCount} undertime`
+                      selectedSummary.pendingLeaveCount > 0
+                        ? `${selectedSummary.pendingLeaveCount} leave`
                         : '',
-                      selectedSummary.unapprovedOtCount > 0
-                        ? `${selectedSummary.unapprovedOtCount} unapproved OT`
+                      selectedSummary.pendingOtCount > 0
+                        ? `${selectedSummary.pendingOtCount} overtime`
                         : '',
                     ]
                       .filter(Boolean)
                       .join(' · ')}
                     action={{
-                      label: statusFilter === 'alerts' ? 'Show all days' : 'Filter alerts →',
+                      label: statusFilter === 'alerts' ? 'Show DTR logs' : 'View alerts →',
                       onClick: () =>
                         setStatusFilter(statusFilter === 'alerts' ? 'all' : 'alerts'),
                     }}
+                  />
+                </div>
+              )}
+
+              {alertNotice && (
+                <div className="border-b border-[var(--border)] px-5 py-2.5">
+                  <NotificationBanner
+                    variant={alertNotice.variant}
+                    message={alertNotice.message}
+                    onDismiss={() => setAlertNotice(null)}
                   />
                 </div>
               )}
@@ -797,7 +875,111 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
                 </span>
               </div>
 
-              {/* Employee Daily DTR Table */}
+              {/* Employee Daily DTR Table OR Pending Requests (Alerts) View */}
+              {statusFilter === 'alerts' ? (
+                <div className="max-h-[56vh] overflow-auto">
+                  {selectedSummary.pendingRequests.length === 0 ? (
+                    <div className="px-4 py-12 text-center">
+                      <p className="text-sm font-semibold text-[var(--ink)]">
+                        No pending requests
+                      </p>
+                      <p className="mt-1 text-xs text-[var(--ink-muted)]">
+                        {selectedSummary.employee.full_name} has no pending DTR corrections,
+                        leave, or overtime requests.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setStatusFilter('all')}
+                        className="mt-3 text-xs font-semibold text-[var(--accent)] hover:underline"
+                      >
+                        Show all DTR logs
+                      </button>
+                    </div>
+                  ) : (
+                    <table className="w-full text-left text-sm">
+                      <thead className="sticky top-0 z-10 border-b border-[var(--border)] bg-[var(--surface-subtle)] text-xs font-semibold text-[var(--ink-muted)]">
+                        <tr>
+                          <th className="py-2.5 pl-4 pr-2.5 whitespace-nowrap">Type</th>
+                          <th className="px-2.5 py-2.5 whitespace-nowrap">Date &amp; Details</th>
+                          <th className="px-2.5 py-2.5">Reason &amp; Proof</th>
+                          <th className="py-2.5 pl-2.5 pr-4 text-right whitespace-nowrap">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--border)]">
+                        {selectedSummary.pendingRequests.map((req) => {
+                          const isBusy = decidingUid === req.uid;
+                          const badgeCls =
+                            req.kind === 'correction'
+                              ? 'border-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--warn)]'
+                              : req.kind === 'leave'
+                                ? 'border-[var(--info-border)] bg-[var(--info-soft)] text-[var(--info)]'
+                                : 'border-[var(--accent)]/25 bg-[var(--accent-soft)] text-[var(--accent)]';
+                          return (
+                            <tr key={req.uid} className="hover:bg-[var(--surface-hover)]">
+                              <td className="py-3 pl-4 pr-2.5 whitespace-nowrap align-top">
+                                <span
+                                  className={`inline-flex rounded-md border px-2 py-0.5 text-xs font-semibold ${badgeCls}`}
+                                >
+                                  {req.typeLabel}
+                                </span>
+                              </td>
+                              <td className="px-2.5 py-3 whitespace-nowrap align-top">
+                                <p className="font-mono text-xs font-semibold text-[var(--ink)]">
+                                  {req.dateLabel}
+                                </p>
+                                <p className="text-xs text-[var(--ink-secondary)]">{req.detail}</p>
+                              </td>
+                              <td className="px-2.5 py-3 text-xs text-[var(--ink-secondary)] align-top">
+                                <p>{req.reason || '—'}</p>
+                                {req.proofImage ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setProofPreview(req)}
+                                    className="mt-1.5 inline-flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] p-1 pr-2.5 text-[11px] font-semibold text-[var(--ink)] transition hover:border-[var(--accent)]/50 hover:bg-[var(--surface-hover)]"
+                                  >
+                                    <img
+                                      src={req.proofImage}
+                                      alt="Attached proof"
+                                      className="h-7 w-7 rounded object-cover"
+                                    />
+                                    <span>View proof</span>
+                                  </button>
+                                ) : req.kind === 'correction' ? (
+                                  <span className="mt-1 inline-block text-[11px] text-[var(--ink-muted)]">
+                                    No proof attached
+                                  </span>
+                                ) : null}
+                              </td>
+                              <td className="py-3 pl-2.5 pr-4 text-right whitespace-nowrap align-top">
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => handleDecidePendingRequest(req, 'approved')}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--ok-border)] bg-[var(--ok-soft)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ok)] hover:brightness-95 disabled:opacity-50"
+                                  >
+                                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                                    Approve
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => handleDecidePendingRequest(req, 'rejected')}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2.5 py-1.5 text-xs font-semibold text-[var(--danger)] hover:brightness-95 disabled:opacity-50"
+                                  >
+                                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                                    Reject
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              ) : (
               <div className="max-h-[56vh] overflow-auto">
                 <table className="w-full text-left text-sm">
                   <thead className="sticky top-0 z-10 border-b border-[var(--border)] bg-[var(--surface-subtle)] text-xs font-semibold text-[var(--ink-muted)]">
@@ -809,20 +991,19 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
                       <th className="px-2.5 py-2.5 text-right whitespace-nowrap">Reg / OT</th>
                       <th className="px-2.5 py-2.5 text-right whitespace-nowrap">ND</th>
                       <th className="px-2.5 py-2.5 text-right whitespace-nowrap">Late</th>
-                      <th className="px-2.5 py-2.5 whitespace-nowrap">Status</th>
-                      <th className="py-2.5 pl-2.5 pr-4 text-right whitespace-nowrap">Adjust</th>
+                      <th className="py-2.5 pl-2.5 pr-4 whitespace-nowrap">Status</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border)]">
                     {loading ? (
                       <tr>
-                        <td colSpan={9} className="px-4 py-10 text-center text-xs text-[var(--ink-muted)]">
+                        <td colSpan={8} className="px-4 py-10 text-center text-xs text-[var(--ink-muted)]">
                           Loading DTR logs...
                         </td>
                       </tr>
                     ) : selectedSummary.logs.length === 0 ? (
                       <tr>
-                        <td colSpan={9} className="px-4 py-12 text-center">
+                        <td colSpan={8} className="px-4 py-12 text-center">
                           <p className="text-sm font-semibold text-[var(--ink)]">
                             No attendance records in this date range
                           </p>
@@ -833,7 +1014,7 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
                       </tr>
                     ) : selectedFilteredLogs.length === 0 ? (
                       <tr>
-                        <td colSpan={9} className="px-4 py-10 text-center">
+                        <td colSpan={8} className="px-4 py-10 text-center">
                           <p className="text-xs text-[var(--ink-muted)]">
                             No logs match the selected status filter.
                           </p>
@@ -943,7 +1124,7 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
                             <td className="px-2.5 py-2.5 text-right font-mono text-xs text-[var(--danger)] whitespace-nowrap">
                               {log.late_minutes > 0 ? formatDurationMinutes(log.late_minutes) : '—'}
                             </td>
-                            <td className="px-2.5 py-2.5 whitespace-nowrap">
+                            <td className="py-2.5 pl-2.5 pr-4 whitespace-nowrap">
                               <span
                                 className={`inline-flex rounded-md border px-2 py-0.5 text-xs font-semibold ${
                                   log.status === 'Present'
@@ -958,17 +1139,6 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
                                 {log.status}
                               </span>
                             </td>
-                            <td className="py-2.5 pl-2.5 pr-4 text-right whitespace-nowrap">
-                              <button
-                                type="button"
-                                onClick={() => openEdit(log)}
-                                aria-label={`Edit DTR for ${selectedSummary.employee.full_name} on ${log.work_date}`}
-                                className="hris-btn-secondary inline-flex items-center gap-1 px-2 py-1 text-xs"
-                              >
-                                <Edit2 className="h-3.5 w-3.5" aria-hidden="true" />
-                                Edit
-                              </button>
-                            </td>
                           </tr>
                         );
                       })
@@ -976,125 +1146,57 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
                   </tbody>
                 </table>
               </div>
+              )}
             </>
           )}
         </section>
       </div>
 
-      {/* Admin Direct DTR Override Modal */}
-      {editingLog && (
+      {proofPreview && proofPreview.proofImage && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-labelledby="dtr-edit-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+          aria-labelledby="dtr-alert-proof-title"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setProofPreview(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
         >
-          <div className="hris-panel w-full max-w-lg p-6 shadow-2xl">
-            <div className="flex items-start justify-between border-b border-[var(--border)] pb-3">
-              <div>
-                <h3 id="dtr-edit-title" className="text-base font-bold text-[var(--ink)]">
-                  Adjust DTR Timestamps
+          <div className="hris-panel flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-[var(--border)] px-5 py-3.5">
+              <div className="min-w-0">
+                <h3 id="dtr-alert-proof-title" className="text-sm font-bold text-[var(--ink)]">
+                  Proof Photo — {selectedSummary?.employee.full_name ?? 'Employee'}
                 </h3>
-                <p className="text-xs text-[var(--ink-muted)]">
-                  {editingLog.employee_name} · <span className="font-mono">{editingLog.work_date}</span>
+                <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                  <span className="font-mono font-semibold text-[var(--ink-secondary)]">
+                    {proofPreview.dateLabel}
+                  </span>{' '}
+                  · {proofPreview.detail}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setEditingLog(null)}
-                aria-label="Close DTR edit modal"
-                className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)]"
+                onClick={() => setProofPreview(null)}
+                aria-label="Close proof photo"
+                className="rounded-lg p-1.5 text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
-
-            <form onSubmit={handleSaveEdit} className="mt-4 space-y-4">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
-                    Time In (PHT)
-                  </label>
-                  <input
-                    type="time"
-                    value={editIn}
-                    onChange={(e) => setEditIn(e.target.value)}
-                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
-                    Time Out (PHT)
-                  </label>
-                  <div className="mt-1 flex gap-1.5">
-                    <input
-                      type="time"
-                      value={editOut}
-                      onChange={(e) => setEditOut(e.target.value)}
-                      className="hris-input w-full px-3 py-2 text-sm"
-                    />
-                    {editOut && (
-                      <button
-                        type="button"
-                        onClick={() => setEditOut('')}
-                        title="Clear accidental Time Out"
-                        className="hris-btn-secondary flex-none px-2.5 text-xs text-[var(--danger)]"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
-                    Break Out (PHT)
-                  </label>
-                  <input
-                    type="time"
-                    value={editBreakOut}
-                    onChange={(e) => setEditBreakOut(e.target.value)}
-                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
-                    Break In (PHT)
-                  </label>
-                  <input
-                    type="time"
-                    value={editBreakIn}
-                    onChange={(e) => setEditBreakIn(e.target.value)}
-                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
-                  />
-                </div>
+            <div className="flex flex-1 items-center justify-center overflow-auto bg-black/90 p-3">
+              <img
+                src={proofPreview.proofImage}
+                alt="DTR correction proof"
+                className="max-h-[70vh] w-auto max-w-full rounded-lg object-contain"
+              />
+            </div>
+            {proofPreview.reason && (
+              <div className="border-t border-[var(--border)] bg-[var(--surface-subtle)] px-5 py-3 text-xs text-[var(--ink-secondary)]">
+                <span className="font-semibold text-[var(--ink)]">Reason:</span>{' '}
+                {proofPreview.reason}
               </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
-                  Audit Note (required)
-                </label>
-                <input
-                  required
-                  value={editNotes}
-                  onChange={(e) => setEditNotes(e.target.value)}
-                  placeholder="e.g. Cleared accidental Time Out — staff went on break"
-                  className="hris-input mt-1 w-full px-3 py-2 text-sm"
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 border-t border-[var(--border)] pt-2">
-                <button
-                  type="button"
-                  onClick={() => setEditingLog(null)}
-                  className="hris-btn-secondary px-4 py-2 text-sm"
-                >
-                  Cancel
-                </button>
-                <button type="submit" disabled={saving} className="hris-btn-primary px-5 py-2 text-sm">
-                  {saving ? 'Recalculating...' : 'Save & Recalculate DTR'}
-                </button>
-              </div>
-            </form>
+            )}
           </div>
         </div>
       )}
