@@ -24,6 +24,7 @@ import {
   KeyRound,
   LogIn,
   LogOut,
+  MapPin,
   Plus,
   Search,
   ShieldCheck,
@@ -35,6 +36,7 @@ import { apiFetch } from '../lib/api';
 import { formatDurationMinutes, formatTimePht, toPhtDateString } from '../lib/format';
 import { compressProofImage } from '../lib/imageProof';
 import { NotificationBanner } from './NotificationBanner';
+import { PunchCameraModal } from './PunchCameraModal';
 import { ThemeToggle } from './ThemeToggle';
 import type {
   AttendanceLog,
@@ -43,6 +45,7 @@ import type {
   LeaveRequest,
   LeaveType,
   OvertimeRequest,
+  PhotoPolicy,
   PunchAction,
   ShiftSchedule,
   TimeCorrectionRequest,
@@ -96,10 +99,19 @@ function scheduleBadgeClasses(color: string, isRestDay: number): string {
   }
 }
 
+interface KioskBranch {
+  id: number;
+  name: string;
+  business_name: string;
+  address: string;
+}
+
 interface KioskEmployee {
   id: number;
   employee_code: string;
   full_name: string;
+  branch_id?: number | null;
+  branch_name?: string;
   department: string;
   position: string;
   shift_start: string;
@@ -116,6 +128,8 @@ interface VerifiedSession {
     id: number;
     employee_code: string;
     full_name: string;
+    branch_id?: number | null;
+    branch_name?: string;
     department: string;
     position: string;
     shift_start: string;
@@ -126,9 +140,18 @@ interface VerifiedSession {
   };
   pin: string;
   today: string;
+  photo_policy?: PhotoPolicy;
   today_log: AttendanceLog | null;
   allowed_actions: PunchAction[];
 }
+
+const REMEMBERED_USER_KEY = 'flow_hris_remembered_user';
+const DEFAULT_PHOTO_POLICY: PhotoPolicy = {
+  time_in: true,
+  break_out: true,
+  break_in: true,
+  time_out: true,
+};
 
 interface KioskDtrPayload {
   start: string;
@@ -188,7 +211,19 @@ const IDLE_TIMEOUT_MS = 60_000;
 export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskViewProps) {
   const [now, setNow] = useState(() => new Date());
   const [companyName, setCompanyName] = useState('FLOW Lounge & Bar');
+  const [branches, setBranches] = useState<KioskBranch[]>([]);
+  const [selectedBranchId, setSelectedBranchId] = useState<number | null>(null);
+  const [searchAllBranches, setSearchAllBranches] = useState(false);
+  const [rememberMe, setRememberMe] = useState(false);
+  const rememberedAppliedRef = useRef(false);
+  const [photoPolicy, setPhotoPolicy] = useState<PhotoPolicy>(DEFAULT_PHOTO_POLICY);
+  const [serverTimeOffsetMs, setServerTimeOffsetMs] = useState(0);
   const [employees, setEmployees] = useState<KioskEmployee[]>([]);
+
+  // Live camera punch modal state
+  const [cameraAction, setCameraAction] = useState<PunchAction | null>(null);
+  const [cameraSubmitError, setCameraSubmitError] = useState('');
+  const [previewObjectUrl, setPreviewObjectUrl] = useState<string | null>(null);
 
   // Spotlight search state
   const [search, setSearch] = useState('');
@@ -332,10 +367,75 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
     try {
       const data = await apiFetch<{
         company_name: string;
+        server_time?: string;
+        photo_policy?: PhotoPolicy;
+        branches?: KioskBranch[];
         employees: KioskEmployee[];
       }>('/api/kiosk/employees');
       setCompanyName(data.company_name);
+      if (data.server_time) {
+        const srvMs = Date.parse(data.server_time);
+        if (Number.isFinite(srvMs)) {
+          setServerTimeOffsetMs(srvMs - Date.now());
+        }
+      }
+      if (data.photo_policy) {
+        setPhotoPolicy(data.photo_policy);
+      }
+      const nextBranches = data.branches ?? [];
+      setBranches(nextBranches);
       setEmployees(data.employees);
+
+      // Initialize branch from URL (?branch=id-or-name), saved device preference, or first branch
+      if (nextBranches.length > 0) {
+        setSelectedBranchId((prev) => {
+          if (prev && nextBranches.some((b) => b.id === prev)) return prev;
+          const urlParam = new URLSearchParams(window.location.search).get('branch')?.trim();
+          if (urlParam) {
+            const byId = nextBranches.find((b) => String(b.id) === urlParam);
+            if (byId) return byId.id;
+            const slug = urlParam.toLowerCase();
+            const byName = nextBranches.find(
+              (b) =>
+                b.name.toLowerCase() === slug ||
+                b.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') === slug
+            );
+            if (byName) return byName.id;
+          }
+          try {
+            const raw = window.localStorage.getItem(REMEMBERED_USER_KEY);
+            if (raw) {
+              const saved = JSON.parse(raw) as { branchId?: number; employeeId?: number };
+              if (saved.branchId && nextBranches.some((b) => b.id === saved.branchId)) {
+                return saved.branchId;
+              }
+            }
+          } catch {
+            // ignore storage errors
+          }
+          return nextBranches[0].id;
+        });
+      }
+
+      // Auto-select remembered employee once on initial load (jumps straight to PIN pad)
+      if (!rememberedAppliedRef.current) {
+        rememberedAppliedRef.current = true;
+        try {
+          const raw = window.localStorage.getItem(REMEMBERED_USER_KEY);
+          if (raw) {
+            const saved = JSON.parse(raw) as { branchId?: number; employeeId?: number };
+            if (saved.employeeId) {
+              const match = data.employees.find((e) => e.id === saved.employeeId);
+              if (match) {
+                setSelectedEmp(match);
+                setRememberMe(true);
+              }
+            }
+          }
+        } catch {
+          // ignore storage errors
+        }
+      }
     } catch {
       // keep previous roster if offline briefly
     }
@@ -399,6 +499,8 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
     setPunchAlerts([]);
     setPunchError('');
     setConfirmTimeOut(false);
+    setCameraAction(null);
+    setCameraSubmitError('');
     setSearch('');
     setDropdownOpen(false);
     setDtrData(null);
@@ -448,29 +550,46 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
     return () => document.removeEventListener('mousedown', onPointerDown);
   }, []);
 
+  const selectedBranch = useMemo(
+    () => branches.find((b) => b.id === selectedBranchId) ?? null,
+    [branches, selectedBranchId]
+  );
+
+  const branchScopedEmployees = useMemo(() => {
+    if (searchAllBranches || !selectedBranchId || branches.length <= 1) {
+      return employees;
+    }
+    return employees.filter((e) => e.branch_id === selectedBranchId);
+  }, [employees, searchAllBranches, selectedBranchId, branches.length]);
+
   const filteredEmployees = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = !q
-      ? employees
-      : employees.filter(
+      ? branchScopedEmployees
+      : branchScopedEmployees.filter(
           (e) =>
             e.full_name.toLowerCase().includes(q) ||
             e.employee_code.toLowerCase().includes(q) ||
-            e.department.toLowerCase().includes(q)
+            e.department.toLowerCase().includes(q) ||
+            (e.branch_name ?? '').toLowerCase().includes(q)
         );
     return list.slice(0, 8);
-  }, [employees, search]);
+  }, [branchScopedEmployees, search]);
 
   useEffect(() => {
     setHighlightedIdx(0);
-  }, [search]);
+  }, [search, selectedBranchId, searchAllBranches]);
 
   const liveCounts = useMemo(() => {
-    const onShift = employees.filter(
+    const scope =
+      selectedBranchId && branches.length > 1
+        ? employees.filter((e) => e.branch_id === selectedBranchId)
+        : employees;
+    const onShift = scope.filter(
       (e) => e.today_status === 'Clocked In' || e.today_status === 'On Break'
     ).length;
-    return { onShift, total: employees.length };
-  }, [employees]);
+    return { onShift, total: scope.length };
+  }, [employees, selectedBranchId, branches.length]);
 
   const timeParts = now
     .toLocaleTimeString('en-PH', {
@@ -499,6 +618,36 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
     setSearch('');
     setPin('');
     setPinError('');
+    try {
+      const raw = window.localStorage.getItem(REMEMBERED_USER_KEY);
+      if (raw) {
+        const saved = JSON.parse(raw) as { employeeId?: number };
+        setRememberMe(saved.employeeId === emp.id);
+      } else {
+        setRememberMe(false);
+      }
+    } catch {
+      setRememberMe(false);
+    }
+  };
+
+  const handleToggleRememberMe = (checked: boolean) => {
+    setRememberMe(checked);
+    try {
+      if (checked && selectedEmp) {
+        window.localStorage.setItem(
+          REMEMBERED_USER_KEY,
+          JSON.stringify({
+            branchId: selectedBranchId ?? selectedEmp.branch_id ?? null,
+            employeeId: selectedEmp.id,
+          })
+        );
+      } else {
+        window.localStorage.removeItem(REMEMBERED_USER_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
   };
 
   const handleVerifyPin = useCallback(
@@ -507,10 +656,32 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
       setVerifying(true);
       setPinError('');
       try {
-        const res = await apiFetch<Omit<VerifiedSession, 'pin'>>('/api/kiosk/verify', {
+        const res = await apiFetch<
+          Omit<VerifiedSession, 'pin'> & { server_time?: string; photo_policy?: PhotoPolicy }
+        >('/api/kiosk/verify', {
           method: 'POST',
           body: JSON.stringify({ employee_id: selectedEmp.id, pin: pinValue }),
         });
+        if (res.server_time) {
+          const srvMs = Date.parse(res.server_time);
+          if (Number.isFinite(srvMs)) setServerTimeOffsetMs(srvMs - Date.now());
+        }
+        if (res.photo_policy) {
+          setPhotoPolicy(res.photo_policy);
+        }
+        if (rememberMe) {
+          try {
+            window.localStorage.setItem(
+              REMEMBERED_USER_KEY,
+              JSON.stringify({
+                branchId: selectedBranchId ?? selectedEmp.branch_id ?? null,
+                employeeId: selectedEmp.id,
+              })
+            );
+          } catch {
+            // ignore
+          }
+        }
         setSession({ ...res, pin: pinValue });
       } catch (err) {
         setPinError((err as Error).message);
@@ -519,7 +690,7 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
         setVerifying(false);
       }
     },
-    [selectedEmp]
+    [selectedEmp, rememberMe, selectedBranchId]
   );
 
   const appendDigit = useCallback(
@@ -883,10 +1054,13 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
     }
   }, [session, sessionTab, dtrRange, loadMyDtr]);
 
-  const handlePunch = async (action: PunchAction) => {
+  const activePhotoPolicy = session?.photo_policy ?? photoPolicy;
+
+  const handlePunch = async (action: PunchAction, proofImage?: string) => {
     if (!session) return;
     setPunching(true);
     setPunchError('');
+    setCameraSubmitError('');
     setPunchMessage('');
     setPunchAlerts([]);
     setConfirmTimeOut(false);
@@ -902,6 +1076,8 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
           employee_id: session.employee.id,
           pin: session.pin,
           action,
+          branch_id: selectedBranchId ?? session.employee.branch_id ?? null,
+          ...(proofImage ? { proof_image: proofImage } : {}),
         }),
       });
       setSession((prev) =>
@@ -909,13 +1085,65 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
           ? { ...prev, today_log: res.log, allowed_actions: res.allowed_actions }
           : null
       );
+      setCameraAction(null);
       setPunchMessage(res.message);
       setPunchAlerts(res.alerts ?? []);
       loadRoster();
     } catch (err) {
-      setPunchError((err as Error).message);
+      const msg = (err as Error).message;
+      if (cameraAction) {
+        setCameraSubmitError(msg);
+      } else {
+        setPunchError(msg);
+      }
     } finally {
       setPunching(false);
+    }
+  };
+
+  const triggerPunchAction = (action: PunchAction) => {
+    setPunchError('');
+    setCameraSubmitError('');
+    if (activePhotoPolicy[action]) {
+      setCameraAction(action);
+      return;
+    }
+    if (action === 'time_out') {
+      setConfirmTimeOut(true);
+      return;
+    }
+    void handlePunch(action);
+  };
+
+  const closeProofLightbox = () => {
+    if (previewObjectUrl) {
+      URL.revokeObjectURL(previewObjectUrl);
+      setPreviewObjectUrl(null);
+    }
+    setPreviewProofUrl(null);
+  };
+
+  const openMyPunchPhoto = async (workDate: string, action: PunchAction) => {
+    if (!session) return;
+    try {
+      const res = await fetch('/api/kiosk/punch-photo', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          employee_id: session.employee.id,
+          pin: session.pin,
+          work_date: workDate,
+          action,
+        }),
+      });
+      if (!res.ok) return;
+      const blob = await res.blob();
+      if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
+      const url = URL.createObjectURL(blob);
+      setPreviewObjectUrl(url);
+      setPreviewProofUrl(url);
+    } catch {
+      // ignore transient photo fetch error
     }
   };
 
@@ -1303,6 +1531,42 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
             {/* Spotlight Search Bar — Only shown in Idle Centered state */}
             {!isEngaged && (
               <div ref={searchWrapRef} className="relative mx-auto mt-10 w-full max-w-md text-left">
+                {/* Branch Selector (multi-branch support + QR/URL pre-selection) */}
+                {branches.length > 0 && (
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <label
+                      htmlFor="kiosk-branch-select"
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-secondary)]"
+                    >
+                      <MapPin className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+                      Branch
+                    </label>
+                    {branches.length > 1 ? (
+                      <select
+                        id="kiosk-branch-select"
+                        value={selectedBranchId ?? ''}
+                        onChange={(e) => {
+                          setSelectedBranchId(Number(e.target.value));
+                          setSearchAllBranches(false);
+                          setSearch('');
+                          setDropdownOpen(false);
+                        }}
+                        className="hris-input rounded-xl px-3 py-1.5 text-xs font-semibold"
+                      >
+                        {branches.map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.name}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <span className="rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-2.5 py-1 text-xs font-semibold text-[var(--ink)]">
+                        {branches[0].name}
+                      </span>
+                    )}
+                  </div>
+                )}
+
                 <label htmlFor="kiosk-spotlight-search" className="sr-only">
                   Search your name or employee code
                 </label>
@@ -1400,7 +1664,8 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                               {emp.full_name}
                             </p>
                             <p className="truncate text-xs text-[var(--ink-muted)]">
-                              {emp.department} · {emp.employee_code} · Shift {emp.shift_start}–
+                              {emp.department} · {emp.employee_code}
+                              {emp.branch_name && searchAllBranches ? ` · ${emp.branch_name}` : ''} · Shift {emp.shift_start}–
                               {emp.shift_end}
                             </p>
                           </div>
@@ -1417,9 +1682,22 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                   </div>
                 )}
 
-                <p className="mt-3 text-center text-xs text-[var(--ink-muted)]">
-                  Select your name to clock in, check your DTR, or file a request
-                </p>
+                <div className="mt-3 flex flex-col items-center gap-1.5 text-center">
+                  <p className="text-xs text-[var(--ink-muted)]">
+                    Select your name to clock in, check your DTR, or file a request
+                  </p>
+                  {branches.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchAllBranches((v) => !v)}
+                      className="text-xs font-semibold text-[var(--accent)] hover:underline"
+                    >
+                      {searchAllBranches
+                        ? `Showing all branches · Back to ${selectedBranch?.name ?? 'branch'}`
+                        : 'Covering another branch? Search all branches'}
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -1438,6 +1716,18 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                     <Clock className="h-3.5 w-3.5 text-[var(--ink-muted)]" aria-hidden="true" />
                     Shift {activeEmployee.shift_start} – {activeEmployee.shift_end}
                   </p>
+                  {selectedBranch && (
+                    <p className="mt-1 inline-flex items-center gap-1.5 text-xs text-[var(--ink-secondary)]">
+                      <MapPin className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+                      <span>
+                        {selectedBranch.name}
+                        {activeEmployee.branch_id &&
+                        activeEmployee.branch_id !== selectedBranch.id
+                          ? ' (Covering)'
+                          : ''}
+                      </span>
+                    </p>
+                  )}
                 </div>
 
                 <button
@@ -1537,7 +1827,17 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                     </button>
                   </div>
 
-                  <p className="mt-4 text-center text-xs text-[var(--ink-muted)]">
+                  <label className="mt-4 flex cursor-pointer items-center justify-center gap-2 text-xs text-[var(--ink-secondary)]">
+                    <input
+                      type="checkbox"
+                      checked={rememberMe}
+                      onChange={(e) => handleToggleRememberMe(e.target.checked)}
+                      className="h-3.5 w-3.5 rounded border-[var(--border-strong)] accent-[var(--accent)]"
+                    />
+                    <span>Remember me on this phone (PIN still required)</span>
+                  </label>
+
+                  <p className="mt-2.5 text-center text-xs text-[var(--ink-muted)]">
                     {verifying ? 'Verifying PIN...' : 'You can also type digits on the keyboard'}
                   </p>
                 </div>
@@ -1653,13 +1953,49 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
 
                       <div className="grid grid-cols-3 divide-x divide-[var(--border)] rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]">
                         <div className="p-3.5">
-                          <p className="text-xs text-[var(--ink-muted)]">Time In</p>
+                          <div className="flex items-center justify-between gap-1">
+                            <p className="text-xs text-[var(--ink-muted)]">Time In</p>
+                            {session.today_log?.time_in_photo && (
+                              <button
+                                type="button"
+                                onClick={() => openMyPunchPhoto(session.today, 'time_in')}
+                                className="rounded p-0.5 text-[var(--accent)] hover:bg-[var(--accent-soft)]"
+                                title="View Time In photo"
+                              >
+                                <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            )}
+                          </div>
                           <p className="mt-1 font-mono text-sm font-bold text-[var(--ink)]">
                             {formatTimePht(session.today_log?.time_in ?? null)}
                           </p>
                         </div>
                         <div className="p-3.5">
-                          <p className="text-xs text-[var(--ink-muted)]">Break</p>
+                          <div className="flex items-center justify-between gap-1">
+                            <p className="text-xs text-[var(--ink-muted)]">Break</p>
+                            <div className="flex items-center gap-0.5">
+                              {session.today_log?.break_out_photo && (
+                                <button
+                                  type="button"
+                                  onClick={() => openMyPunchPhoto(session.today, 'break_out')}
+                                  className="rounded p-0.5 text-[var(--warn)] hover:bg-[var(--warn-soft)]"
+                                  title="View Break Out photo"
+                                >
+                                  <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+                                </button>
+                              )}
+                              {session.today_log?.break_in_photo && (
+                                <button
+                                  type="button"
+                                  onClick={() => openMyPunchPhoto(session.today, 'break_in')}
+                                  className="rounded p-0.5 text-[var(--info)] hover:bg-[var(--info-soft)]"
+                                  title="View Break In photo"
+                                >
+                                  <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
                           <p className="mt-1 font-mono text-sm font-bold text-[var(--ink)]">
                             {session.today_log?.break_out
                               ? session.today_log.break_in
@@ -1671,7 +2007,19 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                           </p>
                         </div>
                         <div className="p-3.5">
-                          <p className="text-xs text-[var(--ink-muted)]">Time Out</p>
+                          <div className="flex items-center justify-between gap-1">
+                            <p className="text-xs text-[var(--ink-muted)]">Time Out</p>
+                            {session.today_log?.time_out_photo && (
+                              <button
+                                type="button"
+                                onClick={() => openMyPunchPhoto(session.today, 'time_out')}
+                                className="rounded p-0.5 text-[var(--accent)] hover:bg-[var(--accent-soft)]"
+                                title="View Time Out photo"
+                              >
+                                <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            )}
+                          </div>
                           <p className="mt-1 font-mono text-sm font-bold text-[var(--ink)]">
                             {formatTimePht(session.today_log?.time_out ?? null)}
                           </p>
@@ -1772,10 +2120,14 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                             <button
                               type="button"
                               disabled={punching}
-                              onClick={() => handlePunch('time_in')}
+                              onClick={() => triggerPunchAction('time_in')}
                               className="hris-btn-primary sm:col-span-2 flex items-center justify-center gap-2.5 py-4 text-base"
                             >
-                              <LogIn className="h-5 w-5" aria-hidden="true" />
+                              {activePhotoPolicy.time_in ? (
+                                <Camera className="h-5 w-5" aria-hidden="true" />
+                              ) : (
+                                <LogIn className="h-5 w-5" aria-hidden="true" />
+                              )}
                               {punching ? 'Recording Time In...' : 'Time In'}
                             </button>
                           )}
@@ -1784,11 +2136,14 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                             <button
                               type="button"
                               disabled={punching}
-                              onClick={() => handlePunch('break_out')}
+                              onClick={() => triggerPunchAction('break_out')}
                               className="hris-btn-secondary flex items-center justify-center gap-2 py-4 text-sm font-bold"
                             >
                               <Coffee className="h-4 w-4 text-[var(--warn)]" aria-hidden="true" />
                               Break Out
+                              {activePhotoPolicy.break_out && (
+                                <Camera className="h-3.5 w-3.5 text-[var(--ink-muted)]" aria-hidden="true" />
+                              )}
                             </button>
                           )}
 
@@ -1796,10 +2151,14 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                             <button
                               type="button"
                               disabled={punching}
-                              onClick={() => handlePunch('break_in')}
-                              className="hris-btn-primary sm:col-span-2 flex items-center justify-center gap-2 py-4 text-base"
+                              onClick={() => triggerPunchAction('break_in')}
+                              className="hris-btn-primary sm:col-span-2 flex items-center justify-center gap-2.5 py-4 text-base"
                             >
-                              <Coffee className="h-5 w-5" aria-hidden="true" />
+                              {activePhotoPolicy.break_in ? (
+                                <Camera className="h-5 w-5" aria-hidden="true" />
+                              ) : (
+                                <Coffee className="h-5 w-5" aria-hidden="true" />
+                              )}
                               {punching ? 'Resuming Shift...' : 'Break In (Resume Shift)'}
                             </button>
                           )}
@@ -1808,11 +2167,14 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                             <button
                               type="button"
                               disabled={punching}
-                              onClick={() => setConfirmTimeOut(true)}
+                              onClick={() => triggerPunchAction('time_out')}
                               className="hris-btn-primary flex items-center justify-center gap-2 py-4 text-sm font-bold"
                             >
                               <LogOut className="h-4 w-4" aria-hidden="true" />
                               Time Out
+                              {activePhotoPolicy.time_out && (
+                                <Camera className="h-3.5 w-3.5 opacity-85" aria-hidden="true" />
+                              )}
                             </button>
                           )}
                         </div>
@@ -2185,10 +2547,38 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                                       </div>
                                     </td>
                                     <td className="px-2 py-2.5 font-mono text-[var(--ink-secondary)] whitespace-nowrap">
-                                      {formatTimePht(log.time_in)}
+                                      <span className="inline-flex items-center gap-1">
+                                        {formatTimePht(log.time_in)}
+                                        {log.time_in_photo && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              openMyPunchPhoto(log.work_date, 'time_in')
+                                            }
+                                            className="rounded p-0.5 text-[var(--accent)] hover:bg-[var(--accent-soft)]"
+                                            title="View Time In photo"
+                                          >
+                                            <Camera className="h-3 w-3" aria-hidden="true" />
+                                          </button>
+                                        )}
+                                      </span>
                                     </td>
                                     <td className="px-2 py-2.5 font-mono text-[var(--ink-secondary)] whitespace-nowrap">
-                                      {formatTimePht(log.time_out)}
+                                      <span className="inline-flex items-center gap-1">
+                                        {formatTimePht(log.time_out)}
+                                        {log.time_out_photo && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              openMyPunchPhoto(log.work_date, 'time_out')
+                                            }
+                                            className="rounded p-0.5 text-[var(--accent)] hover:bg-[var(--accent-soft)]"
+                                            title="View Time Out photo"
+                                          >
+                                            <Camera className="h-3 w-3" aria-hidden="true" />
+                                          </button>
+                                        )}
+                                      </span>
                                     </td>
                                     <td className="px-2 py-2.5 text-right font-mono font-semibold text-[var(--ink)] whitespace-nowrap">
                                       {log.regular_hours}h
@@ -3502,6 +3892,32 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
           </div>
         </div>
       )}
+      {/* Live Camera Punch Proof Modal */}
+      {session && (
+        <PunchCameraModal
+          open={Boolean(cameraAction)}
+          action={cameraAction}
+          employeeName={session.employee.full_name}
+          branchName={selectedBranch?.name ?? session.employee.branch_name ?? ''}
+          serverTimeOffsetMs={serverTimeOffsetMs}
+          submitting={punching}
+          submitError={cameraSubmitError}
+          onClose={() => {
+            setCameraAction(null);
+            setCameraSubmitError('');
+          }}
+          onConfirm={(proofDataUrl) => {
+            if (cameraAction) {
+              return handlePunch(cameraAction, proofDataUrl);
+            }
+          }}
+          onOpenTimeCorrection={() => {
+            switchSessionTab('dtr');
+            openCorrectionModal(session.today_log);
+          }}
+        />
+      )}
+
       {/* Proof Photo Lightbox */}
       {previewProofUrl && (
         <div
@@ -3509,14 +3925,14 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
           aria-modal="true"
           aria-label="Proof photo preview"
           onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setPreviewProofUrl(null);
+            if (e.target === e.currentTarget) closeProofLightbox();
           }}
           className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
         >
           <div className="relative max-h-[90vh] max-w-3xl overflow-hidden rounded-2xl border border-white/15 bg-[var(--surface)] shadow-2xl">
             <button
               type="button"
-              onClick={() => setPreviewProofUrl(null)}
+              onClick={closeProofLightbox}
               aria-label="Close proof preview"
               className="absolute right-3 top-3 z-10 rounded-full bg-black/65 p-2 text-white transition hover:bg-black/85"
             >
@@ -3524,7 +3940,7 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
             </button>
             <img
               src={previewProofUrl}
-              alt="DTR correction proof"
+              alt="Attendance proof photo"
               className="max-h-[85vh] w-auto max-w-full object-contain"
             />
           </div>

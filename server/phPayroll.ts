@@ -4,6 +4,7 @@ import type {
   Employee,
   Holiday,
   LeaveRequest,
+  OtherDeduction,
   OvertimeRequest,
   PayFrequency,
   ShiftSchedule,
@@ -282,8 +283,12 @@ export interface ComputedPayrollLine {
   night_diff_pay: number;
   holiday_pay: number;
   allowance_pay: number;
+  cash_incentive: number;
   late_undertime_deduction: number;
   gross_pay: number;
+  apply_sss: number;
+  apply_philhealth: number;
+  apply_pagibig: number;
   sss_ee: number;
   sss_er: number;
   philhealth_ee: number;
@@ -291,9 +296,219 @@ export interface ComputedPayrollLine {
   pagibig_ee: number;
   pagibig_er: number;
   withholding_tax: number;
+  constant_deductions: number;
+  sss_loan: number;
+  pagibig_loan: number;
+  cash_borrow: number;
+  cash_advance: number;
+  other_deductions: OtherDeduction[];
+  non_constant_deductions: number;
   total_deductions: number;
   net_pay: number;
   thirteenth_month_accrual: number;
+  adjustment_notes: string;
+  is_adjusted: number;
+}
+
+export interface CutoffStatutoryBreakdown {
+  sss_ee: number;
+  sss_er: number;
+  philhealth_ee: number;
+  philhealth_er: number;
+  pagibig_ee: number;
+  pagibig_er: number;
+}
+
+export function computeCutoffStatutory(
+  payBasis: Employee['pay_basis'],
+  baseRate: number,
+  restDaysPerWeek: number | null | undefined,
+  settings: Pick<CompanySettings, 'pay_frequency' | 'working_days_per_month'>,
+  payFrequencyOverride?: PayFrequency
+): CutoffStatutoryBreakdown {
+  const workDaysPerMonth =
+    restDaysPerWeek === 2
+      ? 22
+      : restDaysPerWeek === 1
+        ? 26
+        : settings.working_days_per_month || 22;
+  const estimatedMonthlyBasic =
+    payBasis === 'monthly' ? baseRate : baseRate * workDaysPerMonth;
+  const frequency = payFrequencyOverride ?? settings.pay_frequency;
+  const periodDivisor = frequency === 'weekly' ? 4 : frequency === 'monthly' ? 1 : 2;
+
+  const sss = computeMonthlySSS(estimatedMonthlyBasic);
+  const philhealth = computeMonthlyPhilHealth(estimatedMonthlyBasic);
+  const pagibig = computeMonthlyPagIbig(estimatedMonthlyBasic);
+
+  return {
+    sss_ee: round2(sss.ee / periodDivisor),
+    sss_er: round2(sss.er / periodDivisor),
+    philhealth_ee: round2(philhealth.ee / periodDivisor),
+    philhealth_er: round2(philhealth.er / periodDivisor),
+    pagibig_ee: round2(pagibig.ee / periodDivisor),
+    pagibig_er: round2(pagibig.er / periodDivisor),
+  };
+}
+
+export function normalizeOtherDeductions(raw: unknown): OtherDeduction[] {
+  let list: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      list = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(list)) return [];
+  const out: OtherDeduction[] = [];
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as { name?: unknown; amount?: unknown };
+    const name = String(obj.name ?? '').trim().slice(0, 100);
+    const amount = round2(Math.max(0, Number(obj.amount) || 0));
+    if (!name && amount === 0) continue;
+    if (amount > 0 && name) {
+      out.push({ name, amount });
+    }
+  }
+  return out;
+}
+
+export interface PayrollItemAdjustmentInput {
+  cash_incentive: number;
+  apply_sss: boolean;
+  apply_philhealth: boolean;
+  apply_pagibig: boolean;
+  sss_loan: number;
+  pagibig_loan: number;
+  cash_borrow: number;
+  cash_advance: number;
+  other_deductions?: OtherDeduction[];
+  adjustment_notes: string;
+}
+
+export interface RecomputedPayrollItemAmounts {
+  cash_incentive: number;
+  gross_pay: number;
+  apply_sss: number;
+  apply_philhealth: number;
+  apply_pagibig: number;
+  sss_ee: number;
+  sss_er: number;
+  philhealth_ee: number;
+  philhealth_er: number;
+  pagibig_ee: number;
+  pagibig_er: number;
+  withholding_tax: number;
+  constant_deductions: number;
+  sss_loan: number;
+  pagibig_loan: number;
+  cash_borrow: number;
+  cash_advance: number;
+  other_deductions: OtherDeduction[];
+  non_constant_deductions: number;
+  total_deductions: number;
+  net_pay: number;
+  uncovered_deductions: number;
+  adjustment_notes: string;
+}
+
+export function applyPayrollItemAdjustments(
+  item: {
+    pay_basis: Employee['pay_basis'];
+    base_rate: number;
+    basic_pay: number;
+    overtime_pay: number;
+    night_diff_pay: number;
+    holiday_pay: number;
+    allowance_pay: number;
+    late_undertime_deduction: number;
+  },
+  adjustments: PayrollItemAdjustmentInput,
+  restDaysPerWeek: number | null | undefined,
+  settings: Pick<
+    CompanySettings,
+    'pay_frequency' | 'working_days_per_month' | 'deduct_sss' | 'deduct_philhealth' | 'deduct_pagibig'
+  >,
+  payFrequencyOverride?: PayFrequency
+): RecomputedPayrollItemAmounts {
+  const cashIncentive = round2(Math.max(0, Number(adjustments.cash_incentive) || 0));
+  const sssLoan = round2(Math.max(0, Number(adjustments.sss_loan) || 0));
+  const pagibigLoan = round2(Math.max(0, Number(adjustments.pagibig_loan) || 0));
+  const cashBorrow = round2(Math.max(0, Number(adjustments.cash_borrow) || 0));
+  const cashAdvance = round2(Math.max(0, Number(adjustments.cash_advance) || 0));
+  const otherDeductions = normalizeOtherDeductions(adjustments.other_deductions ?? []);
+  const otherTotal = round2(otherDeductions.reduce((s, d) => s + d.amount, 0));
+
+  const baseGross = Math.max(
+    0,
+    item.basic_pay +
+      item.overtime_pay +
+      item.night_diff_pay +
+      item.holiday_pay +
+      item.allowance_pay -
+      item.late_undertime_deduction
+  );
+  const grossPay = round2(baseGross + cashIncentive);
+  const hasEarnings = grossPay > 0;
+
+  const statutory = computeCutoffStatutory(
+    item.pay_basis,
+    item.base_rate,
+    restDaysPerWeek,
+    settings,
+    payFrequencyOverride
+  );
+
+  const applySss = adjustments.apply_sss ? 1 : 0;
+  const applyPhilhealth = adjustments.apply_philhealth ? 1 : 0;
+  const applyPagibig = adjustments.apply_pagibig ? 1 : 0;
+
+  const sssEe = hasEarnings && settings.deduct_sss && applySss ? statutory.sss_ee : 0;
+  const sssEr = hasEarnings && settings.deduct_sss && applySss ? statutory.sss_er : 0;
+  const philhealthEe =
+    hasEarnings && settings.deduct_philhealth && applyPhilhealth ? statutory.philhealth_ee : 0;
+  const philhealthEr =
+    hasEarnings && settings.deduct_philhealth && applyPhilhealth ? statutory.philhealth_er : 0;
+  const pagibigEe =
+    hasEarnings && settings.deduct_pagibig && applyPagibig ? statutory.pagibig_ee : 0;
+  const pagibigEr =
+    hasEarnings && settings.deduct_pagibig && applyPagibig ? statutory.pagibig_er : 0;
+
+  const constantDeductions = round2(sssEe + philhealthEe + pagibigEe);
+  const nonConstantDeductions = round2(
+    sssLoan + pagibigLoan + cashBorrow + cashAdvance + otherTotal
+  );
+  const totalDeductions = round2(constantDeductions + nonConstantDeductions);
+  const netPay = round2(Math.max(0, grossPay - totalDeductions));
+  const uncoveredDeductions = round2(Math.max(0, totalDeductions - grossPay));
+
+  return {
+    cash_incentive: cashIncentive,
+    gross_pay: grossPay,
+    apply_sss: applySss,
+    apply_philhealth: applyPhilhealth,
+    apply_pagibig: applyPagibig,
+    sss_ee: sssEe,
+    sss_er: sssEr,
+    philhealth_ee: philhealthEe,
+    philhealth_er: philhealthEr,
+    pagibig_ee: pagibigEe,
+    pagibig_er: pagibigEr,
+    withholding_tax: 0,
+    constant_deductions: constantDeductions,
+    sss_loan: sssLoan,
+    pagibig_loan: pagibigLoan,
+    cash_borrow: cashBorrow,
+    cash_advance: cashAdvance,
+    other_deductions: otherDeductions,
+    non_constant_deductions: nonConstantDeductions,
+    total_deductions: totalDeductions,
+    net_pay: netPay,
+    uncovered_deductions: uncoveredDeductions,
+    adjustment_notes: String(adjustments.adjustment_notes ?? '').trim().slice(0, 500),
+  };
 }
 
 export function computeEmployeePayroll(
@@ -540,18 +755,22 @@ export function computeEmployeePayroll(
     )
   );
 
-  // Statutory deductions prorated per cutoff (skip when grossPay is 0)
+  // Constant statutory deductions (SSS, PhilHealth, Pag-IBIG) based on global + per-employee toggles
+  const applySss = employee.has_sss ? 1 : 0;
+  const applyPhilhealth = employee.has_philhealth ? 1 : 0;
+  const applyPagibig = employee.has_pagibig ? 1 : 0;
+
   const hasEarnings = grossPay > 0;
   const sss =
-    hasEarnings && settings.deduct_sss
+    hasEarnings && settings.deduct_sss && applySss
       ? computeMonthlySSS(estimatedMonthlyBasic)
       : { ee: 0, er: 0 };
   const philhealth =
-    hasEarnings && settings.deduct_philhealth
+    hasEarnings && settings.deduct_philhealth && applyPhilhealth
       ? computeMonthlyPhilHealth(estimatedMonthlyBasic)
       : { ee: 0, er: 0 };
   const pagibig =
-    hasEarnings && settings.deduct_pagibig
+    hasEarnings && settings.deduct_pagibig && applyPagibig
       ? computeMonthlyPagIbig(estimatedMonthlyBasic)
       : { ee: 0, er: 0 };
 
@@ -562,15 +781,9 @@ export function computeEmployeePayroll(
   const pagibigEe = round2(pagibig.ee / periodDivisor);
   const pagibigEr = round2(pagibig.er / periodDivisor);
 
-  const taxableIncome = Math.max(
-    0,
-    grossPay - allowancePay - sssEe - philhealthEe - pagibigEe
-  );
-  const withholdingTax = settings.deduct_withholding_tax
-    ? computeWithholdingTax(taxableIncome, settings.pay_frequency)
-    : 0;
-
-  const totalDeductions = round2(sssEe + philhealthEe + pagibigEe + withholdingTax);
+  const constantDeductions = round2(sssEe + philhealthEe + pagibigEe);
+  const nonConstantDeductions = 0;
+  const totalDeductions = round2(constantDeductions + nonConstantDeductions);
   const netPay = round2(Math.max(0, grossPay - totalDeductions));
   const thirteenthMonthAccrual = round2(Math.max(0, basicPay - lateUndertimeDeduction) / 12);
 
@@ -595,18 +808,31 @@ export function computeEmployeePayroll(
     night_diff_pay: nightDiffPay,
     holiday_pay: roundedHolidayPay,
     allowance_pay: allowancePay,
+    cash_incentive: 0,
     late_undertime_deduction: lateUndertimeDeduction,
     gross_pay: grossPay,
+    apply_sss: applySss,
+    apply_philhealth: applyPhilhealth,
+    apply_pagibig: applyPagibig,
     sss_ee: sssEe,
     sss_er: sssEr,
     philhealth_ee: philhealthEe,
     philhealth_er: philhealthEr,
     pagibig_ee: pagibigEe,
     pagibig_er: pagibigEr,
-    withholding_tax: withholdingTax,
+    withholding_tax: 0,
+    constant_deductions: constantDeductions,
+    sss_loan: 0,
+    pagibig_loan: 0,
+    cash_borrow: 0,
+    cash_advance: 0,
+    other_deductions: [],
+    non_constant_deductions: nonConstantDeductions,
     total_deductions: totalDeductions,
     net_pay: netPay,
     thirteenth_month_accrual: thirteenthMonthAccrual,
+    adjustment_notes: '',
+    is_adjusted: 0,
   };
 }
 

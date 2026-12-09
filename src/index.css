@@ -370,4 +370,63 @@ select.hris-input {
     padding: 2px 0 !important;
     background: transparent !important;
   }
+
+  @page payslip-sheet {
+    size: auto;
+    margin: 6mm;
+  }
+
+  /* Isolated, cut-and-envelope payslip printing (hides the rest of the app & dark modal backdrop) */
+  body.printing-payslip #root {
+    display: none !important;
+  }
+  body.printing-payslip .payslip-print-root {
+    page: payslip-sheet;
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    width: 100% !important;
+    background: #ffffff !important;
+    backdrop-filter: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+  body.printing-payslip .payslip-print-sheet {
+    max-width: 100% !important;
+    width: 100% !important;
+    max-height: none !important;
+    overflow: visible !important;
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+  body.printing-payslip .payslip-single-wrap {
+    width: 86mm !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+  body.printing-payslip .payslip-batch-grid {
+    display: grid !important;
+    width: 100% !important;
+    grid-template-columns: repeat(auto-fill, minmax(74mm, 1fr)) !important;
+    gap: 3mm !important;
+    align-items: start !important;
+  }
+  body.printing-payslip .payslip-batch-grid .payslip-ledger table {
+    font-size: 9.5px !important;
+    line-height: 1.15 !important;
+  }
+  body.printing-payslip .payslip-batch-grid .payslip-ledger td {
+    padding-top: 2px !important;
+    padding-bottom: 2px !important;
+    padding-left: 5px !important;
+    padding-right: 5px !important;
+  }
+  body.printing-payslip .payslip-ledger {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
 }

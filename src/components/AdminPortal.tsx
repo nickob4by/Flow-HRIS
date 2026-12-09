@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowRight,
   Banknote,
+  Building2,
   Calendar,
   CalendarDays,
   CheckCircle2,
@@ -68,10 +69,30 @@ interface DashboardException {
   detail: string;
 }
 
+interface BranchSummary {
+  id: number;
+  name: string;
+  business_name: string;
+  address: string;
+  active_employees: number;
+  clocked_in: number;
+  late_today: number;
+  latest_run: {
+    id: number;
+    period_start: string;
+    period_end: string;
+    status: 'draft' | 'finalized';
+    total_net: number;
+    item_count: number;
+    pending_count: number;
+  } | null;
+}
+
 interface DashboardData {
   today: string;
   cutoff?: { start: string; end: string };
   nextHoliday?: Holiday | null;
+  branchSummaries?: BranchSummary[];
   stats: {
     totalEmployees: number;
     clockedIn: number;
@@ -98,6 +119,8 @@ export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
   const [tab, setTab] = useState<AdminTab>('dashboard');
   const [tabDir, setTabDir] = useState<'down' | 'up'>('down');
   const [dash, setDash] = useState<DashboardData | null>(null);
+  const [overviewBranchId, setOverviewBranchId] = useState<number | 'all'>('all');
+  const [payrollBranchTarget, setPayrollBranchTarget] = useState<number | null>(null);
   const [rosterFilter, setRosterFilter] = useState<RosterFilter>('all');
   const [dtrFocus, setDtrFocus] = useState<{ employeeId: number; workDate: string } | null>(null);
   const sidebarBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
@@ -133,15 +156,24 @@ export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
     switchTab('dtr');
   };
 
-  const refreshDash = () => {
-    apiFetch<DashboardData>('/api/admin/dashboard', { auth: true })
+  const openPayrollForBranch = (branchId: number) => {
+    setPayrollBranchTarget(branchId);
+    switchTab('payroll');
+  };
+
+  const refreshDash = (branchOverride: number | 'all' = overviewBranchId) => {
+    const url =
+      branchOverride === 'all'
+        ? '/api/admin/dashboard'
+        : `/api/admin/dashboard?branch_id=${branchOverride}`;
+    apiFetch<DashboardData>(url, { auth: true })
       .then(setDash)
       .catch(() => {});
   };
 
   useEffect(() => {
-    refreshDash();
-  }, [tab]);
+    refreshDash(overviewBranchId);
+  }, [tab, overviewBranchId]);
 
   const pendingCount = dash?.stats.pendingRequests ?? 0;
 
@@ -374,6 +406,59 @@ export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
                 )}
               </div>
 
+              {/* Branch Filter Bar */}
+              {(dash?.branchSummaries?.length ?? 0) > 0 && (
+                <div
+                  role="tablist"
+                  aria-label="Filter overview by branch"
+                  className="inline-flex flex-wrap gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-1.5"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={overviewBranchId === 'all'}
+                    onClick={() => setOverviewBranchId('all')}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                      overviewBranchId === 'all'
+                        ? 'bg-[var(--surface)] text-[var(--ink)] shadow-xs ring-1 ring-[var(--border)]'
+                        : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                    }`}
+                  >
+                    <span>All Branches</span>
+                    <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-muted)]">
+                      {dash?.branchSummaries?.length ?? 0}
+                    </span>
+                  </button>
+                  {dash?.branchSummaries?.map((br) => {
+                    const active = overviewBranchId === br.id;
+                    const pendingAdj =
+                      br.latest_run?.status === 'draft' ? br.latest_run.pending_count : 0;
+                    return (
+                      <button
+                        key={br.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => setOverviewBranchId(br.id)}
+                        className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                          active
+                            ? 'bg-[var(--surface)] text-[var(--ink)] shadow-xs ring-1 ring-[var(--border)]'
+                            : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                        }`}
+                      >
+                        <Building2 className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+                        <span>{br.name}</span>
+                        {pendingAdj > 0 && (
+                          <span className="rounded-full bg-[var(--warn-soft)] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[var(--warn)]">
+                            {pendingAdj}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
               {/* Actionable Horizontal Ledger Strip */}
               <div className="hris-panel grid grid-cols-2 divide-y divide-[var(--border)] sm:grid-cols-4 sm:divide-x sm:divide-y-0 overflow-hidden">
                 <button
@@ -453,9 +538,98 @@ export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
                   <p className="mt-1.5 font-mono text-2xl font-bold text-[var(--ok)] tabular-nums">
                     {formatPeso(dash?.stats.latestPayrollNet ?? 0)}
                   </p>
-                  <p className="mt-1 text-xs text-[var(--ink-muted)]">Most recent cutoff</p>
+                  <p className="mt-1 text-xs text-[var(--ink-muted)]">
+                    {overviewBranchId === 'all' ? 'Combined latest runs' : 'Branch latest cutoff'}
+                  </p>
                 </button>
               </div>
+
+              {/* Branch Payroll & Staff Status Grid (shown on All Branches) */}
+              {overviewBranchId === 'all' && (dash?.branchSummaries?.length ?? 0) > 0 && (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+                      Branch Payroll Status
+                    </h2>
+                    <span className="text-xs text-[var(--ink-muted)]">
+                      Click a branch to filter Overview or jump directly into its Payroll tab
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                    {dash?.branchSummaries?.map((br) => {
+                      const lr = br.latest_run;
+                      const adjustedCount = lr ? lr.item_count - lr.pending_count : 0;
+                      return (
+                        <div
+                          key={br.id}
+                          className="hris-panel flex flex-col justify-between gap-3 p-4"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setOverviewBranchId(br.id)}
+                              className="text-left group min-w-0"
+                            >
+                              {br.business_name && (
+                                <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--accent)] truncate">
+                                  {br.business_name}
+                                </p>
+                              )}
+                              <p className="text-sm font-bold text-[var(--ink)] group-hover:text-[var(--accent)] truncate">
+                                {br.name}
+                              </p>
+                              <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                                {br.active_employees} staff · {br.clocked_in} on shift
+                                {br.late_today > 0 ? ` · ${br.late_today} late` : ''}
+                              </p>
+                            </button>
+                            {lr ? (
+                              <span
+                                className={`shrink-0 rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                  lr.status === 'finalized'
+                                    ? 'border-[var(--ok-border)] bg-[var(--ok-soft)] text-[var(--ok)]'
+                                    : lr.pending_count > 0
+                                      ? 'border-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--warn)]'
+                                      : 'border-[var(--ok-border)] bg-[var(--ok-soft)] text-[var(--ok)]'
+                                }`}
+                              >
+                                {lr.status === 'finalized'
+                                  ? 'Finalized'
+                                  : lr.pending_count > 0
+                                    ? `Draft · ${adjustedCount}/${lr.item_count}`
+                                    : 'Ready to Finalize'}
+                              </span>
+                            ) : (
+                              <span className="shrink-0 rounded-md border border-[var(--border)] bg-[var(--surface-subtle)] px-2 py-0.5 text-[10px] font-semibold uppercase text-[var(--ink-muted)]">
+                                No Run Yet
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex items-center justify-between border-t border-[var(--border)] pt-2.5 text-xs">
+                            <div>
+                              <p className="text-[11px] text-[var(--ink-muted)]">
+                                {lr ? `${lr.period_start} → ${lr.period_end}` : 'Latest Net Payout'}
+                              </p>
+                              <p className="font-mono text-sm font-bold text-[var(--ok)]">
+                                {formatPeso(lr?.total_net ?? 0)}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => openPayrollForBranch(br.id)}
+                              className="hris-btn-secondary inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold"
+                            >
+                              Open Payroll
+                              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {/* 2-Column Operations Grid: Today's Live Roster + Needs Attention Feed */}
               <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
@@ -657,7 +831,12 @@ export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
           {tab === 'dtr' && (
             <DtrTab focusTarget={dtrFocus} onFocusConsumed={() => setDtrFocus(null)} />
           )}
-          {tab === 'payroll' && <PayrollTab />}
+          {tab === 'payroll' && (
+            <PayrollTab
+              initialBranchId={payrollBranchTarget}
+              onInitialBranchConsumed={() => setPayrollBranchTarget(null)}
+            />
+          )}
           {tab === 'approvals' && <ApprovalsTab onDecision={refreshDash} />}
             {tab === 'holidays' && <HolidaysTab />}
             {tab === 'settings' && <SettingsTab />}

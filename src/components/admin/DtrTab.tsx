@@ -2,18 +2,21 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Calendar,
+  Camera,
   Check,
   Download,
+  MapPin,
   Search,
   Users,
   X,
 } from 'lucide-react';
-import { apiFetch } from '../../lib/api';
+import { apiFetch, getAdminToken } from '../../lib/api';
 import { formatDurationMinutes, formatTimePht, toPhtDateString } from '../../lib/format';
 import { downloadStyledExcel } from '../../lib/excelExport';
 import { NotificationBanner } from '../NotificationBanner';
 import type {
   AttendanceLog,
+  Branch,
   Employee,
   LeaveRequest,
   OvertimeRequest,
@@ -86,6 +89,8 @@ interface DtrTabProps {
 export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
   const [logs, setLogs] = useState<AttendanceLog[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [branchFilter, setBranchFilter] = useState<number | 'all'>('all');
   const [approvedOt, setApprovedOt] = useState<ApprovedOtRow[]>([]);
   const [pendingRequests, setPendingRequests] = useState<PendingRequestItem[]>([]);
   const [decidingUid, setDecidingUid] = useState<string | null>(null);
@@ -94,6 +99,64 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
     message: string;
   } | null>(null);
   const [proofPreview, setProofPreview] = useState<PendingRequestItem | null>(null);
+  const [shiftPhotoLog, setShiftPhotoLog] = useState<AttendanceLog | null>(null);
+  const [shiftPhotoUrls, setShiftPhotoUrls] = useState<Record<string, string>>({});
+  const [shiftPhotosLoading, setShiftPhotosLoading] = useState(false);
+
+  useEffect(() => {
+    if (!shiftPhotoLog) {
+      setShiftPhotoUrls((prev) => {
+        Object.values(prev).forEach((u) => URL.revokeObjectURL(u));
+        return {};
+      });
+      return;
+    }
+
+    let cancelled = false;
+    const createdUrls: string[] = [];
+    const token = getAdminToken();
+    const entries: Array<[string, string | null | undefined]> = [
+      ['time_in', shiftPhotoLog.time_in_photo],
+      ['break_out', shiftPhotoLog.break_out_photo],
+      ['break_in', shiftPhotoLog.break_in_photo],
+      ['time_out', shiftPhotoLog.time_out_photo],
+    ];
+
+    setShiftPhotosLoading(true);
+    Promise.all(
+      entries.map(async ([slot, key]) => {
+        if (!key) return [slot, ''] as const;
+        try {
+          const res = await fetch(`/api/admin/punch-photo?key=${encodeURIComponent(key)}`, {
+            headers: token ? { Authorization: `Bearer ${token}` } : {},
+          });
+          if (!res.ok) return [slot, ''] as const;
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          createdUrls.push(url);
+          return [slot, url] as const;
+        } catch {
+          return [slot, ''] as const;
+        }
+      })
+    ).then((pairs) => {
+      if (cancelled) {
+        createdUrls.forEach((u) => URL.revokeObjectURL(u));
+        return;
+      }
+      const next: Record<string, string> = {};
+      for (const [slot, url] of pairs) {
+        if (url) next[slot] = url;
+      }
+      setShiftPhotoUrls(next);
+      setShiftPhotosLoading(false);
+    });
+
+    return () => {
+      cancelled = true;
+      createdUrls.forEach((u) => URL.revokeObjectURL(u));
+    };
+  }, [shiftPhotoLog]);
   const [policy, setPolicy] = useState<AttendancePolicy>({
     auto_deduct_break: true,
     require_approved_ot: true,
@@ -147,7 +210,7 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
       if (start) params.set('start', start);
       if (end) params.set('end', end);
 
-      const [logsRes, empRes, reqRes] = await Promise.all([
+      const [logsRes, empRes, reqRes, branchRes] = await Promise.all([
         apiFetch<{
           logs: AttendanceLog[];
           approved_ot?: ApprovedOtRow[];
@@ -161,11 +224,13 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
           overtimes: OvertimeRequest[];
           corrections: TimeCorrectionRequest[];
         }>('/api/admin/requests', { auth: true }),
+        apiFetch<{ branches: Branch[] }>('/api/admin/branches', { auth: true }),
       ]);
       setLogs(logsRes.logs);
       setApprovedOt(logsRes.approved_ot ?? []);
       if (logsRes.policy) setPolicy(logsRes.policy);
       setEmployees(empRes.employees);
+      setBranches(branchRes.branches);
 
       const pendingItems: PendingRequestItem[] = [
         ...(reqRes.corrections ?? [])
@@ -341,6 +406,7 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
   const filteredSummaries = useMemo(() => {
     const q = search.trim().toLowerCase();
     return employeeSummaries.filter(({ employee }) => {
+      if (branchFilter !== 'all' && employee.branch_id !== branchFilter) return false;
       if (deptFilter !== 'all' && employee.department !== deptFilter) return false;
       if (!q) return true;
       return (
@@ -350,7 +416,7 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
         employee.position.toLowerCase().includes(q)
       );
     });
-  }, [employeeSummaries, search, deptFilter]);
+  }, [employeeSummaries, branchFilter, search, deptFilter]);
 
   // Keep selected employee valid when filters or data change
   useEffect(() => {
@@ -511,10 +577,17 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
   };
 
   const handleExportAll = () => {
+    const activeBranch =
+      branchFilter === 'all' ? null : branches.find((b) => b.id === branchFilter) ?? null;
+    const scopedLogs =
+      branchFilter === 'all' ? logs : logs.filter((l) => l.branch_id === branchFilter);
+    const branchSlug = activeBranch
+      ? activeBranch.name.replace(/\s+/g, '_')
+      : 'ALL';
     void exportLogsToExcel(
-      `DTR_ALL_${start}_to_${end}.xlsx`,
-      `All Employees · ${start} to ${end}`,
-      logs
+      `DTR_${branchSlug}_${start}_to_${end}.xlsx`,
+      `${activeBranch ? activeBranch.name : 'All Employees'} · ${start} to ${end}`,
+      scopedLogs
     );
   };
 
@@ -551,6 +624,60 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
           Export All Excel
         </button>
       </div>
+
+      {/* Branch Tabs */}
+      {branches.length > 0 && (
+        <div
+          role="tablist"
+          aria-label="Filter DTR by branch"
+          className="inline-flex flex-wrap gap-1 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-1"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={branchFilter === 'all'}
+            onClick={() => setBranchFilter('all')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+              branchFilter === 'all'
+                ? 'bg-[var(--surface)] text-[var(--ink)] shadow-xs'
+                : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+            }`}
+          >
+            <span>All Branches</span>
+            <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-muted)]">
+              {employeeSummaries.length}
+            </span>
+          </button>
+          {branches.map((br) => {
+            const count = employeeSummaries.filter((s) => s.employee.branch_id === br.id).length;
+            const active = branchFilter === br.id;
+            return (
+              <button
+                key={br.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setBranchFilter(br.id)}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  active
+                    ? 'bg-[var(--surface)] text-[var(--ink)] shadow-xs'
+                    : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                }`}
+              >
+                <span>{br.name}</span>
+                {br.business_name && (
+                  <span className="hidden text-[10px] font-normal text-[var(--ink-muted)] md:inline">
+                    · {br.business_name}
+                  </span>
+                )}
+                <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-muted)]">
+                  {count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* Global Date Range & Quick Presets */}
       <div className="hris-panel flex flex-wrap items-end justify-between gap-3 p-4">
@@ -1086,8 +1213,22 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
                                 <span className="font-semibold text-[var(--ink)]">{date}</span>
                                 <span className="text-[var(--ink-muted)]">{weekday}</span>
                               </div>
-                              {(flags.undertime || flags.unapprovedOt || log.notes) && (
+                              {(flags.undertime ||
+                                flags.unapprovedOt ||
+                                log.notes ||
+                                (log.punch_branch_name &&
+                                  log.punch_branch_name !== log.branch_name)) && (
                                 <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs">
+                                  {log.punch_branch_name &&
+                                    log.punch_branch_name !== log.branch_name && (
+                                      <span
+                                        className="inline-flex items-center gap-0.5 font-medium text-[var(--info)]"
+                                        title={`Home branch: ${log.branch_name ?? 'Unassigned'}`}
+                                      >
+                                        <MapPin className="h-3 w-3" aria-hidden="true" />
+                                        {log.punch_branch_name}
+                                      </span>
+                                    )}
                                   {flags.undertime && (
                                     <span className="font-medium text-[var(--danger)]">
                                       UT {formatDurationMinutes(log.undertime_minutes)}
@@ -1113,10 +1254,40 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
                               )}
                             </td>
                             <td className="px-2.5 py-2.5 font-mono text-xs text-[var(--ink-secondary)] whitespace-nowrap">
-                              {formatTimePht(log.time_in)}
+                              <span className="inline-flex items-center gap-1">
+                                {formatTimePht(log.time_in)}
+                                {log.time_in_photo && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setShiftPhotoLog(log);
+                                    }}
+                                    className="rounded p-0.5 text-[var(--accent)] hover:bg-[var(--accent-soft)]"
+                                    title="View shift proof photos"
+                                  >
+                                    <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+                                  </button>
+                                )}
+                              </span>
                             </td>
                             <td className="px-2.5 py-2.5 font-mono text-xs text-[var(--ink-secondary)] whitespace-nowrap">
-                              {formatTimePht(log.time_out)}
+                              <span className="inline-flex items-center gap-1">
+                                {formatTimePht(log.time_out)}
+                                {log.time_out_photo && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setShiftPhotoLog(log);
+                                    }}
+                                    className="rounded p-0.5 text-[var(--accent)] hover:bg-[var(--accent-soft)]"
+                                    title="View shift proof photos"
+                                  >
+                                    <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+                                  </button>
+                                )}
+                              </span>
                             </td>
                             <td
                               className={`px-2.5 py-2.5 text-right font-mono text-xs whitespace-nowrap ${
@@ -1126,11 +1297,26 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
                               }`}
                               title={breakRange}
                             >
-                              {log.break_out
-                                ? formatDurationMinutes(log.break_minutes)
-                                : flags.autoBreak
-                                  ? `Auto ${formatDurationMinutes(log.break_minutes)}`
-                                  : '—'}
+                              <span className="inline-flex items-center justify-end gap-1">
+                                {log.break_out
+                                  ? formatDurationMinutes(log.break_minutes)
+                                  : flags.autoBreak
+                                    ? `Auto ${formatDurationMinutes(log.break_minutes)}`
+                                    : '—'}
+                                {(log.break_out_photo || log.break_in_photo) && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setShiftPhotoLog(log);
+                                    }}
+                                    className="rounded p-0.5 text-[var(--warn)] hover:bg-[var(--warn-soft)]"
+                                    title="View break proof photos"
+                                  >
+                                    <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+                                  </button>
+                                )}
+                              </span>
                             </td>
                             <td className="px-2.5 py-2.5 text-right font-mono text-xs font-semibold text-[var(--ink)] whitespace-nowrap">
                               {log.regular_hours}h
@@ -1182,6 +1368,88 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
           )}
         </section>
       </div>
+
+      {/* Shift Punch Photos Lightbox (all 4 punches side-by-side) */}
+      {shiftPhotoLog && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="dtr-shift-photos-title"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setShiftPhotoLog(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
+        >
+          <div className="hris-panel flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-[var(--border)] px-5 py-3.5">
+              <div className="min-w-0">
+                <h3 id="dtr-shift-photos-title" className="text-sm font-bold text-[var(--ink)]">
+                  Shift Proof Photos — {selectedSummary?.employee.full_name ?? shiftPhotoLog.employee_name ?? 'Employee'}
+                </h3>
+                <p className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-[var(--ink-muted)]">
+                  <span className="font-mono font-semibold text-[var(--ink-secondary)]">
+                    {shiftPhotoLog.work_date}
+                  </span>
+                  {(shiftPhotoLog.punch_branch_name || shiftPhotoLog.branch_name) && (
+                    <span className="inline-flex items-center gap-1">
+                      <MapPin className="h-3 w-3 text-[var(--accent)]" aria-hidden="true" />
+                      {shiftPhotoLog.punch_branch_name ?? shiftPhotoLog.branch_name}
+                    </span>
+                  )}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShiftPhotoLog(null)}
+                aria-label="Close shift photos"
+                className="rounded-lg p-1.5 text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-auto p-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                {(
+                  [
+                    { key: 'time_in', label: 'Time In', ts: shiftPhotoLog.time_in },
+                    { key: 'break_out', label: 'Break Out', ts: shiftPhotoLog.break_out },
+                    { key: 'break_in', label: 'Break In', ts: shiftPhotoLog.break_in },
+                    { key: 'time_out', label: 'Time Out', ts: shiftPhotoLog.time_out },
+                  ] as const
+                ).map((slot) => {
+                  const url = shiftPhotoUrls[slot.key];
+                  return (
+                    <div
+                      key={slot.key}
+                      className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)]"
+                    >
+                      <div className="flex items-center justify-between border-b border-[var(--border)] px-3 py-2 text-xs">
+                        <span className="font-semibold text-[var(--ink)]">{slot.label}</span>
+                        <span className="font-mono text-[var(--ink-muted)]">
+                          {formatTimePht(slot.ts)}
+                        </span>
+                      </div>
+                      <div className="flex aspect-[4/3] items-center justify-center bg-black/85">
+                        {shiftPhotosLoading ? (
+                          <span className="text-xs text-white/60">Loading...</span>
+                        ) : url ? (
+                          <img
+                            src={url}
+                            alt={`${slot.label} proof`}
+                            className="h-full w-full object-contain"
+                          />
+                        ) : (
+                          <span className="text-xs text-white/50">No photo recorded</span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {proofPreview && proofPreview.proofImage && (
         <div

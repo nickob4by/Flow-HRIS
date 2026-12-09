@@ -30,12 +30,26 @@ export interface CompanySettings {
   deduct_withholding_tax: number;
   auto_deduct_break: number;
   require_approved_ot: number;
+  require_photo_time_in?: number;
+  require_photo_break_out?: number;
+  require_photo_break_in?: number;
+  require_photo_time_out?: number;
+}
+
+export interface PhotoPolicy {
+  time_in: boolean;
+  break_out: boolean;
+  break_in: boolean;
+  time_out: boolean;
 }
 
 export interface Employee {
   id: number;
   employee_code: string;
   full_name: string;
+  branch_id?: number | null;
+  branch_name?: string;
+  business_name?: string;
   department: string;
   position: string;
   employment_status: EmploymentStatus;
@@ -49,6 +63,9 @@ export interface Employee {
   sss_no: string;
   philhealth_no: string;
   pagibig_no: string;
+  has_sss?: number;
+  has_philhealth?: number;
+  has_pagibig?: number;
   tin_no: string;
   email: string;
   phone: string;
@@ -66,11 +83,19 @@ export interface AttendanceLog {
   employee_name?: string;
   employee_code?: string;
   department?: string;
+  branch_id?: number | null;
+  branch_name?: string;
+  punch_branch_id?: number | null;
+  punch_branch_name?: string;
   work_date: string; // YYYY-MM-DD (PHT)
   time_in: string | null; // ISO timestamp
   break_out: string | null;
   break_in: string | null;
   time_out: string | null;
+  time_in_photo?: string | null;
+  break_out_photo?: string | null;
+  break_in_photo?: string | null;
+  time_out_photo?: string | null;
   break_minutes: number;
   regular_hours: number;
   overtime_hours: number;
@@ -151,6 +176,18 @@ export interface ShiftSchedule {
   notes: string;
 }
 
+export interface Branch {
+  id: number;
+  name: string;
+  business_name: string;
+  address: string;
+  tin: string;
+  employee_count?: number;
+  pending_adjustments?: number;
+  draft_runs?: number;
+  created_at: string;
+}
+
 export interface Department {
   id: number;
   name: string;
@@ -160,6 +197,9 @@ export interface Department {
 
 export interface PayrollRun {
   id: number;
+  branch_id?: number | null;
+  branch_name?: string;
+  business_name?: string;
   period_start: string;
   period_end: string;
   pay_date: string;
@@ -168,7 +208,14 @@ export interface PayrollRun {
   total_gross: number;
   total_deductions: number;
   total_net: number;
+  pending_count?: number;
+  item_count?: number;
   created_at: string;
+}
+
+export interface OtherDeduction {
+  name: string;
+  amount: number;
 }
 
 export interface PayrollItem {
@@ -181,6 +228,7 @@ export interface PayrollItem {
   position: string;
   pay_basis: PayBasis;
   base_rate: number;
+  rest_days_per_week?: number;
   days_worked: number;
   absent_days?: number;
   paid_leave_days?: number;
@@ -194,8 +242,12 @@ export interface PayrollItem {
   night_diff_pay: number;
   holiday_pay: number;
   allowance_pay: number;
+  cash_incentive: number;
   late_undertime_deduction: number;
   gross_pay: number;
+  apply_sss: number;
+  apply_philhealth: number;
+  apply_pagibig: number;
   sss_ee: number;
   sss_er: number;
   philhealth_ee: number;
@@ -203,7 +255,16 @@ export interface PayrollItem {
   pagibig_ee: number;
   pagibig_er: number;
   withholding_tax: number;
+  constant_deductions: number;
+  sss_loan: number;
+  pagibig_loan: number;
+  cash_borrow: number;
+  cash_advance: number;
+  other_deductions: OtherDeduction[];
+  non_constant_deductions: number;
   total_deductions: number;
   net_pay: number;
   thirteenth_month_accrual: number;
+  adjustment_notes: string;
+  is_adjusted: number;
 }

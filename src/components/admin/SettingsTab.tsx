@@ -27,9 +27,9 @@ import { apiFetch, getAdminToken, setAdminToken } from '../../lib/api';
 import { computePayPeriodRange, describePayCycle, WEEKDAY_NAMES } from '../../lib/format';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { NotificationBanner } from '../NotificationBanner';
-import type { CompanySettings, Department, PayFrequency } from '../../../server/types';
+import type { Branch, CompanySettings, Department, PayFrequency } from '../../../server/types';
 
-type SettingsSection = 'company' | 'payroll' | 'departments' | 'security' | 'system';
+type SettingsSection = 'company' | 'branches' | 'payroll' | 'departments' | 'security' | 'system';
 
 interface SystemInfo {
   local_url: string;
@@ -80,7 +80,14 @@ function formatBackupTimestamp(mtime?: string): string {
 export function SettingsTab() {
   const [section, setSection] = useState<SettingsSection>('company');
   const [sectionDir, setSectionDir] = useState<'forward' | 'backward'>('forward');
-  const sectionOrder: SettingsSection[] = ['company', 'payroll', 'departments', 'security', 'system'];
+  const sectionOrder: SettingsSection[] = [
+    'company',
+    'branches',
+    'payroll',
+    'departments',
+    'security',
+    'system',
+  ];
   const switchSection = (next: SettingsSection) => {
     if (next === section) return;
     setSectionDir(sectionOrder.indexOf(next) >= sectionOrder.indexOf(section) ? 'forward' : 'backward');
@@ -89,6 +96,23 @@ export function SettingsTab() {
   };
   const [settings, setSettings] = useState<CompanySettings | null>(null);
   const [savedMsg, setSavedMsg] = useState('');
+
+  // Branches state
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [newBranchName, setNewBranchName] = useState('');
+  const [newBranchBusiness, setNewBranchBusiness] = useState('');
+  const [newBranchAddress, setNewBranchAddress] = useState('');
+  const [newBranchTin, setNewBranchTin] = useState('');
+  const [editingBranchId, setEditingBranchId] = useState<number | null>(null);
+  const [editingBranchForm, setEditingBranchForm] = useState({
+    name: '',
+    business_name: '',
+    address: '',
+    tin: '',
+  });
+  const [branchMsg, setBranchMsg] = useState('');
+  const [branchErr, setBranchErr] = useState('');
+  const [deleteBranchTarget, setDeleteBranchTarget] = useState<Branch | null>(null);
 
   // Departments state
   const [departments, setDepartments] = useState<Department[]>([]);
@@ -123,6 +147,13 @@ export function SettingsTab() {
   const [showRestorePanel, setShowRestorePanel] = useState(false);
   const [showDangerZone, setShowDangerZone] = useState(false);
 
+  const loadBranches = async () => {
+    const res = await apiFetch<{ branches: Branch[] }>('/api/admin/branches', {
+      auth: true,
+    });
+    setBranches(res.branches);
+  };
+
   const loadDepartments = async () => {
     const res = await apiFetch<{ departments: Department[] }>('/api/admin/departments', {
       auth: true,
@@ -149,6 +180,7 @@ export function SettingsTab() {
     apiFetch<{ settings: CompanySettings }>('/api/admin/settings', { auth: true }).then((d) =>
       setSettings(d.settings)
     );
+    loadBranches();
     loadDepartments();
     loadSystemInfo();
   }, []);
@@ -332,12 +364,78 @@ export function SettingsTab() {
     }
   };
 
+  const handleAddBranch = async (e: FormEvent) => {
+    e.preventDefault();
+    setBranchMsg('');
+    setBranchErr('');
+    if (!newBranchName.trim()) return;
+    try {
+      await apiFetch('/api/admin/branches', {
+        method: 'POST',
+        auth: true,
+        body: JSON.stringify({
+          name: newBranchName.trim(),
+          business_name: newBranchBusiness.trim(),
+          address: newBranchAddress.trim(),
+          tin: newBranchTin.trim(),
+        }),
+      });
+      setNewBranchName('');
+      setNewBranchBusiness('');
+      setNewBranchAddress('');
+      setNewBranchTin('');
+      setBranchMsg('Branch added.');
+      await loadBranches();
+    } catch (err) {
+      setBranchErr((err as Error).message);
+    }
+  };
+
+  const handleSaveBranch = async (id: number) => {
+    setBranchMsg('');
+    setBranchErr('');
+    if (!editingBranchForm.name.trim()) return;
+    try {
+      await apiFetch(`/api/admin/branches/${id}`, {
+        method: 'PUT',
+        auth: true,
+        body: JSON.stringify({
+          name: editingBranchForm.name.trim(),
+          business_name: editingBranchForm.business_name.trim(),
+          address: editingBranchForm.address.trim(),
+          tin: editingBranchForm.tin.trim(),
+        }),
+      });
+      setEditingBranchId(null);
+      setBranchMsg('Branch updated.');
+      await loadBranches();
+    } catch (err) {
+      setBranchErr((err as Error).message);
+    }
+  };
+
+  const confirmDeleteBranch = async () => {
+    if (!deleteBranchTarget) return;
+    const target = deleteBranchTarget;
+    setDeleteBranchTarget(null);
+    setBranchMsg('');
+    setBranchErr('');
+    try {
+      await apiFetch(`/api/admin/branches/${target.id}`, { method: 'DELETE', auth: true });
+      setBranchMsg(`Removed branch "${target.name}".`);
+      await loadBranches();
+    } catch (err) {
+      setBranchErr((err as Error).message);
+    }
+  };
+
   if (!settings) {
     return <p className="text-sm text-[var(--ink-muted)]">Loading settings...</p>;
   }
 
   const tabs: Array<{ id: SettingsSection; label: string; icon: typeof Store; badge?: number }> = [
     { id: 'company', label: 'Company', icon: Store },
+    { id: 'branches', label: 'Branches', icon: Building2, badge: branches.length },
     { id: 'payroll', label: 'Payroll & Rules', icon: Banknote },
     { id: 'departments', label: 'Departments', icon: Building2, badge: departments.length },
     { id: 'security', label: 'Security', icon: Shield },
@@ -798,15 +896,84 @@ export function SettingsTab() {
           <hr className="border-[var(--border)]" />
 
           <div>
-            <p className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)] mb-2.5">
-              Philippine Statutory Deductions
+            <p className="mb-1 text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+              Live Photo Proof Requirements
             </p>
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 text-sm">
+            <p className="mb-2.5 text-xs text-[var(--ink-muted)]">
+              Require employees to capture a live watermarked camera photo before recording each punch type.
+            </p>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              {[
+                {
+                  key: 'require_photo_time_in' as const,
+                  label: 'Time In Photo',
+                  desc: 'Require live selfie when starting a shift',
+                },
+                {
+                  key: 'require_photo_break_out' as const,
+                  label: 'Break Out Photo',
+                  desc: 'Require live selfie when starting a break',
+                },
+                {
+                  key: 'require_photo_break_in' as const,
+                  label: 'Break In Photo',
+                  desc: 'Require live selfie when returning from break',
+                },
+                {
+                  key: 'require_photo_time_out' as const,
+                  label: 'Time Out Photo',
+                  desc: 'Require live selfie when ending a shift',
+                },
+              ].map((item) => {
+                const enabled = Boolean(settings[item.key] ?? 1);
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    role="switch"
+                    aria-checked={enabled}
+                    onClick={() =>
+                      setSettings({ ...settings, [item.key]: enabled ? 0 : 1 })
+                    }
+                    className={`flex items-start justify-between gap-3 rounded-lg border px-3.5 py-3 text-left transition ${
+                      enabled
+                        ? 'border-[var(--ok-border)] bg-[var(--ok-soft)] text-[var(--ink)]'
+                        : 'border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--ink-muted)]'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-[var(--ink)]">{item.label}</p>
+                      <p className="mt-0.5 text-xs text-[var(--ink-muted)]">{item.desc}</p>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-xs font-bold uppercase ${
+                        enabled
+                          ? 'bg-[var(--ok)] text-white'
+                          : 'bg-[var(--border)] text-[var(--ink-muted)]'
+                      }`}
+                    >
+                      {enabled ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <hr className="border-[var(--border)]" />
+
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-muted)] mb-1">
+              Constant Statutory Deductions (Company-Wide)
+            </p>
+            <p className="text-xs text-[var(--ink-muted)] mb-2.5">
+              Master switches for PH statutory deductions. Individual employee eligibility is controlled per employee in the Employees tab or per Draft payroll run.
+            </p>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 text-sm">
               {[
                 { key: 'deduct_sss' as const, label: 'SSS (2025)' },
                 { key: 'deduct_philhealth' as const, label: 'PhilHealth (5%)' },
                 { key: 'deduct_pagibig' as const, label: 'Pag-IBIG (HDMF)' },
-                { key: 'deduct_withholding_tax' as const, label: 'BIR TRAIN Tax' },
               ].map((item) => {
                 const enabled = Boolean(settings[item.key]);
                 return (
@@ -850,6 +1017,233 @@ export function SettingsTab() {
             </button>
           </div>
         </form>
+      )}
+
+      {/* 2. BRANCHES & BUSINESSES */}
+      {section === 'branches' && (
+        <div
+          key="branches"
+          className={`hris-panel space-y-4 p-6 ${
+            sectionDir === 'forward' ? 'hris-slide-left' : 'hris-slide-right'
+          }`}
+        >
+          <div>
+            <h3 className="text-base font-bold text-[var(--ink)]">Branches &amp; Businesses</h3>
+            <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+              Organize employees, DTR logs, and separate Payroll runs per branch. Each branch&apos;s Business Name and Branch Name appear on printed payslips.
+            </p>
+          </div>
+
+          {branchMsg && (
+            <NotificationBanner
+              variant="success"
+              message={branchMsg}
+              onDismiss={() => setBranchMsg('')}
+            />
+          )}
+          {branchErr && (
+            <NotificationBanner
+              variant="error"
+              message={branchErr}
+              onDismiss={() => setBranchErr('')}
+            />
+          )}
+
+          <form
+            onSubmit={handleAddBranch}
+            className="grid grid-cols-1 gap-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] p-3.5 sm:grid-cols-2"
+          >
+            <div>
+              <label className="block text-[11px] font-semibold text-[var(--ink-secondary)]">
+                Business / Company Name
+              </label>
+              <input
+                type="text"
+                value={newBranchBusiness}
+                onChange={(e) => setNewBranchBusiness(e.target.value)}
+                placeholder="e.g. Chantel Collections"
+                className="hris-input mt-1 w-full px-3 py-1.5 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[var(--ink-secondary)]">
+                Branch Name <span className="text-[var(--danger)]">*</span>
+              </label>
+              <input
+                type="text"
+                required
+                value={newBranchName}
+                onChange={(e) => setNewBranchName(e.target.value)}
+                placeholder="e.g. Digos Branch"
+                className="hris-input mt-1 w-full px-3 py-1.5 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[var(--ink-secondary)]">
+                Address <span className="font-normal text-[var(--ink-muted)]">(optional)</span>
+              </label>
+              <input
+                type="text"
+                value={newBranchAddress}
+                onChange={(e) => setNewBranchAddress(e.target.value)}
+                placeholder="Branch address"
+                className="hris-input mt-1 w-full px-3 py-1.5 text-sm"
+              />
+            </div>
+            <div className="flex items-end gap-2">
+              <div className="flex-1">
+                <label className="block text-[11px] font-semibold text-[var(--ink-secondary)]">
+                  TIN <span className="font-normal text-[var(--ink-muted)]">(optional)</span>
+                </label>
+                <input
+                  type="text"
+                  value={newBranchTin}
+                  onChange={(e) => setNewBranchTin(e.target.value)}
+                  placeholder="000-000-000-000"
+                  className="hris-input mt-1 w-full px-3 py-1.5 font-mono text-sm"
+                />
+              </div>
+              <button
+                type="submit"
+                className="hris-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs"
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                Add Branch
+              </button>
+            </div>
+          </form>
+
+          <div className="divide-y divide-[var(--border)] rounded-lg border border-[var(--border)]">
+            {branches.map((br) => {
+              const isEditing = editingBranchId === br.id;
+              const count = br.employee_count ?? 0;
+              return (
+                <div key={br.id} className="px-3.5 py-3 text-sm">
+                  {isEditing ? (
+                    <div className="space-y-2">
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <input
+                          type="text"
+                          value={editingBranchForm.business_name}
+                          onChange={(e) =>
+                            setEditingBranchForm({
+                              ...editingBranchForm,
+                              business_name: e.target.value,
+                            })
+                          }
+                          placeholder="Business / Company Name"
+                          className="hris-input px-2.5 py-1.5 text-xs"
+                        />
+                        <input
+                          type="text"
+                          value={editingBranchForm.name}
+                          onChange={(e) =>
+                            setEditingBranchForm({
+                              ...editingBranchForm,
+                              name: e.target.value,
+                            })
+                          }
+                          placeholder="Branch Name"
+                          className="hris-input px-2.5 py-1.5 text-xs"
+                        />
+                        <input
+                          type="text"
+                          value={editingBranchForm.address}
+                          onChange={(e) =>
+                            setEditingBranchForm({
+                              ...editingBranchForm,
+                              address: e.target.value,
+                            })
+                          }
+                          placeholder="Address"
+                          className="hris-input px-2.5 py-1.5 text-xs"
+                        />
+                        <input
+                          type="text"
+                          value={editingBranchForm.tin}
+                          onChange={(e) =>
+                            setEditingBranchForm({
+                              ...editingBranchForm,
+                              tin: e.target.value,
+                            })
+                          }
+                          placeholder="TIN"
+                          className="hris-input px-2.5 py-1.5 font-mono text-xs"
+                        />
+                      </div>
+                      <div className="flex justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setEditingBranchId(null)}
+                          className="hris-btn-secondary px-3 py-1.5 text-xs"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSaveBranch(br.id)}
+                          className="hris-btn-primary inline-flex items-center gap-1 px-3 py-1.5 text-xs"
+                        >
+                          <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                          Save
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-[var(--ink)]">{br.name}</span>
+                          {br.business_name && (
+                            <span className="rounded bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent)]">
+                              {br.business_name}
+                            </span>
+                          )}
+                          <span className="rounded bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[11px] text-[var(--ink-muted)]">
+                            {count} staff
+                          </span>
+                        </div>
+                        {(br.address || br.tin) && (
+                          <p className="mt-0.5 text-xs text-[var(--ink-muted)] truncate">
+                            {[br.address, br.tin ? `TIN: ${br.tin}` : ''].filter(Boolean).join(' · ')}
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex flex-none items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingBranchId(br.id);
+                            setEditingBranchForm({
+                              name: br.name,
+                              business_name: br.business_name ?? '',
+                              address: br.address ?? '',
+                              tin: br.tin ?? '',
+                            });
+                            setBranchErr('');
+                            setBranchMsg('');
+                          }}
+                          aria-label={`Edit ${br.name}`}
+                          className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]"
+                        >
+                          <Edit2 className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeleteBranchTarget(br)}
+                          aria-label={`Delete ${br.name}`}
+                          className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+                        >
+                          <Trash2 className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
       )}
 
       {/* 3. DEPARTMENTS */}
@@ -1389,6 +1783,16 @@ export function SettingsTab() {
         loading={resetting}
         onConfirm={confirmResetDemo}
         onCancel={() => setConfirmResetOpen(false)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteBranchTarget)}
+        variant="danger"
+        title={`Delete Branch "${deleteBranchTarget?.name ?? ''}"?`}
+        message="Branches with assigned employees or existing payroll runs cannot be deleted. Reassign employees first if needed."
+        confirmLabel="Delete Branch"
+        onConfirm={confirmDeleteBranch}
+        onCancel={() => setDeleteBranchTarget(null)}
       />
 
       <ConfirmDialog

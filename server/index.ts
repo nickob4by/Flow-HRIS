@@ -17,25 +17,40 @@ import {
   withTransaction,
 } from './db.ts';
 import {
+  applyPayrollItemAdjustments,
   computeAttendanceMetrics,
   computeEmployeePayroll,
+  normalizeOtherDeductions,
   round2,
   toPhtDate,
 } from './phPayroll.ts';
+import {
+  LocalDiskPhotoStorage,
+  buildPunchPhotoKey,
+  decodePhotoDataUrl,
+  isValidPhotoKey,
+  type PhotoStorage,
+} from './photoStorage.ts';
 import type {
   AttendanceLog,
+  Branch,
   CompanySettings,
   Employee,
   Holiday,
   LeaveRequest,
+  OtherDeduction,
   OvertimeRequest,
+  PayrollItem,
   PayrollRun,
+  PhotoPolicy,
   PunchAction,
   ShiftPreset,
   ShiftSchedule,
 } from './types.ts';
 
 initDatabase();
+
+const photoStorage: PhotoStorage = new LocalDiskPhotoStorage(path.dirname(DB_PATH));
 
 const app = express();
 
@@ -54,7 +69,10 @@ app.use(
     },
   })
 );
-app.use(['/api/kiosk/time-correction', '/api/kiosk/requests/update'], express.json({ limit: '1.5mb' }));
+app.use(
+  ['/api/kiosk/punch', '/api/kiosk/time-correction', '/api/kiosk/requests/update'],
+  express.json({ limit: '1.5mb' })
+);
 app.use(express.json({ limit: '256kb' }));
 
 const PROOF_IMAGE_DATA_URL_RE = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/]+=*$/;
@@ -213,6 +231,15 @@ function getSettings(): CompanySettings {
   return db.prepare('SELECT * FROM settings WHERE id = 1').get() as unknown as CompanySettings;
 }
 
+function getPhotoPolicy(settings: CompanySettings): PhotoPolicy {
+  return {
+    time_in: Boolean(settings.require_photo_time_in ?? 1),
+    break_out: Boolean(settings.require_photo_break_out ?? 1),
+    break_in: Boolean(settings.require_photo_break_in ?? 1),
+    time_out: Boolean(settings.require_photo_time_out ?? 1),
+  };
+}
+
 function getEffectiveShift(
   emp: Pick<Employee, 'id' | 'shift_start' | 'shift_end'>,
   workDate: string
@@ -261,11 +288,15 @@ app.get('/api/kiosk/employees', (_req: Request, res: Response) => {
   const today = toPhtDate(new Date(nowMs));
   const yesterday = toPhtDate(new Date(nowMs - 86400000));
   const settings = getSettings();
+  const branches = db
+    .prepare('SELECT id, name, business_name, address FROM branches ORDER BY id ASC')
+    .all();
   const rows = db
     .prepare(
       `
       SELECT
-        e.id, e.employee_code, e.full_name, e.department, e.position,
+        e.id, e.employee_code, e.full_name, e.branch_id, COALESCE(b.name, '') as branch_name,
+        e.department, e.position,
         CASE WHEN s.id IS NOT NULL AND s.is_rest_day = 0 AND s.shift_start != '' THEN s.shift_start ELSE e.shift_start END as shift_start,
         CASE WHEN s.id IS NOT NULL AND s.is_rest_day = 0 AND s.shift_end != '' THEN s.shift_end ELSE e.shift_end END as shift_end,
         COALESCE(s.is_rest_day, 0) as is_rest_day,
@@ -276,6 +307,8 @@ app.get('/api/kiosk/employees', (_req: Request, res: Response) => {
         CASE WHEN oy.id IS NOT NULL THEN oy.time_out ELSE a.time_out END as time_out,
         COALESCE(oy.status, a.status) as today_status
       FROM employees e
+      LEFT JOIN branches b
+        ON b.id = e.branch_id
       LEFT JOIN shift_schedules s
         ON s.employee_id = e.id AND s.work_date = ?
       LEFT JOIN attendance_logs a
@@ -291,6 +324,9 @@ app.get('/api/kiosk/employees', (_req: Request, res: Response) => {
   res.json({
     company_name: settings.company_name,
     today,
+    server_time: new Date(nowMs).toISOString(),
+    photo_policy: getPhotoPolicy(settings),
+    branches,
     employees: rows,
   });
 });
@@ -308,12 +344,20 @@ app.post('/api/kiosk/verify', (req: Request, res: Response) => {
 
   const { workDate, log: activeLog } = resolveActiveWorkDateAndLog(emp.id);
   const effectiveShift = getEffectiveShift(emp, workDate);
+  const settings = getSettings();
+  const homeBranch = emp.branch_id
+    ? (db.prepare('SELECT name FROM branches WHERE id = ?').get(emp.branch_id) as
+        | { name: string }
+        | undefined)
+    : undefined;
 
   res.json({
     employee: {
       id: emp.id,
       employee_code: emp.employee_code,
       full_name: emp.full_name,
+      branch_id: emp.branch_id ?? null,
+      branch_name: homeBranch?.name ?? '',
       department: emp.department,
       position: emp.position,
       shift_start: effectiveShift.shift_start,
@@ -325,16 +369,20 @@ app.post('/api/kiosk/verify', (req: Request, res: Response) => {
       sil_credits: emp.sil_credits,
     },
     today: workDate,
+    server_time: new Date().toISOString(),
+    photo_policy: getPhotoPolicy(settings),
     today_log: activeLog ?? null,
     allowed_actions: getAllowedActions(activeLog),
   });
 });
 
-app.post('/api/kiosk/punch', (req: Request, res: Response) => {
-  const { employee_id, pin, action } = req.body as {
+app.post('/api/kiosk/punch', async (req: Request, res: Response) => {
+  const { employee_id, pin, action, branch_id, proof_image } = req.body as {
     employee_id?: number;
     pin?: string;
     action?: PunchAction;
+    branch_id?: number | null;
+    proof_image?: string;
   };
 
   if (!action) {
@@ -348,6 +396,7 @@ app.post('/api/kiosk/punch', (req: Request, res: Response) => {
   const { workDate, log: existing } = resolveActiveWorkDateAndLog(emp.id);
   const nowIso = new Date().toISOString();
   const settings = getSettings();
+  const photoPolicy = getPhotoPolicy(settings);
 
   const allowed = getAllowedActions(existing);
   if (!allowed.includes(action)) {
@@ -373,15 +422,69 @@ app.post('/api/kiosk/punch', (req: Request, res: Response) => {
     }
   }
 
+  // Validate & persist live proof photo when required (or provided)
+  let savedPhotoKey: string | null = null;
+  const requiresPhoto = photoPolicy[action];
+  const hasPhotoInput = typeof proof_image === 'string' && proof_image.trim().length > 0;
+
+  if (requiresPhoto || hasPhotoInput) {
+    const photoCheck = validateProofImage(proof_image);
+    if (!photoCheck.ok) {
+      res.status(400).json({ error: photoCheck.error });
+      return;
+    }
+    const decoded = decodePhotoDataUrl(photoCheck.value);
+    if (!decoded) {
+      res.status(400).json({ error: 'Proof photo could not be decoded. Please retake the photo.' });
+      return;
+    }
+    const key = buildPunchPhotoKey(workDate, emp.id, action, decoded.ext);
+    try {
+      await photoStorage.put(key, decoded.buffer, decoded.contentType);
+      savedPhotoKey = key;
+    } catch {
+      res.status(500).json({ error: 'Failed to save proof photo. Please try again.' });
+      return;
+    }
+  }
+
+  // Resolve branch where employee actually punched (supports relievers/floaters)
+  let punchBranchId: number | null = existing?.punch_branch_id ?? emp.branch_id ?? null;
+  if (branch_id !== undefined && branch_id !== null && Number(branch_id) > 0) {
+    const branchRow = db
+      .prepare('SELECT id FROM branches WHERE id = ?')
+      .get(Number(branch_id)) as { id: number } | undefined;
+    if (branchRow) {
+      punchBranchId = branchRow.id;
+    }
+  }
+
   let timeIn = existing?.time_in ?? null;
   let breakOut = existing?.break_out ?? null;
   let breakIn = existing?.break_in ?? null;
   let timeOut = existing?.time_out ?? null;
 
-  if (action === 'time_in') timeIn = nowIso;
-  if (action === 'break_out') breakOut = nowIso;
-  if (action === 'break_in') breakIn = nowIso;
-  if (action === 'time_out') timeOut = nowIso;
+  let timeInPhoto = existing?.time_in_photo ?? null;
+  let breakOutPhoto = existing?.break_out_photo ?? null;
+  let breakInPhoto = existing?.break_in_photo ?? null;
+  let timeOutPhoto = existing?.time_out_photo ?? null;
+
+  if (action === 'time_in') {
+    timeIn = nowIso;
+    if (savedPhotoKey) timeInPhoto = savedPhotoKey;
+  }
+  if (action === 'break_out') {
+    breakOut = nowIso;
+    if (savedPhotoKey) breakOutPhoto = savedPhotoKey;
+  }
+  if (action === 'break_in') {
+    breakIn = nowIso;
+    if (savedPhotoKey) breakInPhoto = savedPhotoKey;
+  }
+  if (action === 'time_out') {
+    timeOut = nowIso;
+    if (savedPhotoKey) timeOutPhoto = savedPhotoKey;
+  }
 
   const effectiveShift = getEffectiveShift(emp, workDate);
   const metrics = computeAttendanceMetrics(
@@ -398,18 +501,24 @@ app.post('/api/kiosk/punch', (req: Request, res: Response) => {
     db.prepare(
       `
       INSERT INTO attendance_logs (
-        employee_id, work_date, time_in, break_out, break_in, time_out,
+        employee_id, punch_branch_id, work_date, time_in, break_out, break_in, time_out,
+        time_in_photo, break_out_photo, break_in_photo, time_out_photo,
         break_minutes, regular_hours, overtime_hours, night_diff_hours,
         late_minutes, undertime_minutes, status, notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')
       `
     ).run(
       emp.id,
+      punchBranchId,
       workDate,
       timeIn,
       breakOut,
       breakIn,
       timeOut,
+      timeInPhoto,
+      breakOutPhoto,
+      breakInPhoto,
+      timeOutPhoto,
       metrics.break_minutes,
       metrics.regular_hours,
       metrics.overtime_hours,
@@ -422,16 +531,23 @@ app.post('/api/kiosk/punch', (req: Request, res: Response) => {
     db.prepare(
       `
       UPDATE attendance_logs
-      SET time_in = ?, break_out = ?, break_in = ?, time_out = ?,
+      SET punch_branch_id = ?,
+          time_in = ?, break_out = ?, break_in = ?, time_out = ?,
+          time_in_photo = ?, break_out_photo = ?, break_in_photo = ?, time_out_photo = ?,
           break_minutes = ?, regular_hours = ?, overtime_hours = ?,
           night_diff_hours = ?, late_minutes = ?, undertime_minutes = ?, status = ?
       WHERE id = ?
       `
     ).run(
+      punchBranchId,
       timeIn,
       breakOut,
       breakIn,
       timeOut,
+      timeInPhoto,
+      breakOutPhoto,
+      breakInPhoto,
+      timeOutPhoto,
       metrics.break_minutes,
       metrics.regular_hours,
       metrics.overtime_hours,
@@ -444,7 +560,12 @@ app.post('/api/kiosk/punch', (req: Request, res: Response) => {
   }
 
   const updated = db
-    .prepare('SELECT * FROM attendance_logs WHERE employee_id = ? AND work_date = ?')
+    .prepare(
+      `SELECT a.*, pb.name AS punch_branch_name
+       FROM attendance_logs a
+       LEFT JOIN branches pb ON pb.id = a.punch_branch_id
+       WHERE a.employee_id = ? AND a.work_date = ?`
+    )
     .get(emp.id, workDate) as unknown as AttendanceLog;
 
   const labels: Record<PunchAction, string> = {
@@ -1036,9 +1157,11 @@ app.post('/api/kiosk/dtr', (req: Request, res: Response) => {
 
   const logs = db
     .prepare(
-      `SELECT * FROM attendance_logs
-       WHERE employee_id = ? AND work_date >= ? AND work_date <= ?
-       ORDER BY work_date DESC`
+      `SELECT a.*, pb.name AS punch_branch_name
+       FROM attendance_logs a
+       LEFT JOIN branches pb ON pb.id = a.punch_branch_id
+       WHERE a.employee_id = ? AND a.work_date >= ? AND a.work_date <= ?
+       ORDER BY a.work_date DESC`
     )
     .all(emp.id, start, end);
 
@@ -1072,6 +1195,48 @@ app.post('/api/kiosk/dtr', (req: Request, res: Response) => {
       allowed_break_minutes: settings.allowed_break_minutes,
     },
   });
+});
+
+app.post('/api/kiosk/punch-photo', async (req: Request, res: Response) => {
+  const { employee_id, pin, work_date, action } = req.body as {
+    employee_id?: number;
+    pin?: string;
+    work_date?: string;
+    action?: PunchAction;
+  };
+
+  if (!work_date || !action || !['time_in', 'break_out', 'break_in', 'time_out'].includes(action)) {
+    res.status(400).json({ error: 'Invalid photo request.' });
+    return;
+  }
+
+  const emp = authenticateKioskEmployee(req, res, employee_id, pin);
+  if (!emp) return;
+
+  const log = db
+    .prepare('SELECT * FROM attendance_logs WHERE employee_id = ? AND work_date = ?')
+    .get(emp.id, work_date) as unknown as AttendanceLog | undefined;
+
+  const photoColMap: Record<PunchAction, string | null | undefined> = {
+    time_in: log?.time_in_photo,
+    break_out: log?.break_out_photo,
+    break_in: log?.break_in_photo,
+    time_out: log?.time_out_photo,
+  };
+  const key = photoColMap[action];
+  if (!key || !isValidPhotoKey(key)) {
+    res.status(404).json({ error: 'Punch photo not found.' });
+    return;
+  }
+
+  const item = await photoStorage.get(key);
+  if (!item) {
+    res.status(404).json({ error: 'Punch photo file is unavailable.' });
+    return;
+  }
+  res.setHeader('Content-Type', item.contentType);
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  res.send(item.data);
 });
 
 app.post('/api/kiosk/change-pin', (req: Request, res: Response) => {
@@ -1195,7 +1360,11 @@ app.post('/api/auth/change-password', requireAdmin, (req: AuthedRequest, res: Re
 // PROTECTED ADMIN HRIS & PAYROLL ENDPOINTS
 // ============================================================================
 
-app.get('/api/admin/dashboard', requireAdmin, (_req: AuthedRequest, res: Response) => {
+app.get('/api/admin/dashboard', requireAdmin, (req: AuthedRequest, res: Response) => {
+  const branchIdParam = req.query.branch_id ? Number(req.query.branch_id) : null;
+  const filterBranchId =
+    branchIdParam && Number.isFinite(branchIdParam) && branchIdParam > 0 ? branchIdParam : null;
+
   const today = toPhtDate();
   const [y, m, d] = today.split('-').map(Number);
   const mm = String(m).padStart(2, '0');
@@ -1204,35 +1373,53 @@ app.get('/api/admin/dashboard', requireAdmin, (_req: AuthedRequest, res: Respons
   const cutoffEnd =
     d <= 15 ? `${y}-${mm}-15` : `${y}-${mm}-${String(lastDay).padStart(2, '0')}`;
 
-  const activeEmployees = db
+  const allBranches = db
+    .prepare('SELECT * FROM branches ORDER BY id ASC')
+    .all() as unknown as Branch[];
+
+  const allActiveEmployees = db
     .prepare(
-      `SELECT id, employee_code, full_name, department, position, shift_start, shift_end
-       FROM employees
-       WHERE is_active = 1
-       ORDER BY full_name ASC`
+      `SELECT e.id, e.employee_code, e.full_name, e.branch_id, b.name AS branch_name,
+              e.department, e.position, e.shift_start, e.shift_end
+       FROM employees e
+       LEFT JOIN branches b ON b.id = e.branch_id
+       WHERE e.is_active = 1
+       ORDER BY e.full_name ASC`
     )
     .all() as unknown as Array<{
     id: number;
     employee_code: string;
     full_name: string;
+    branch_id: number | null;
+    branch_name: string | null;
     department: string;
     position: string;
     shift_start: string;
     shift_end: string;
   }>;
+
+  const activeEmployees = filterBranchId
+    ? allActiveEmployees.filter((e) => e.branch_id === filterBranchId)
+    : allActiveEmployees;
   const totalEmployees = activeEmployees.length;
 
-  const todayLogs = db
+  const allTodayLogs = db
     .prepare(
       `
-      SELECT a.*, e.full_name as employee_name, e.employee_code, e.department, e.position
+      SELECT a.*, e.full_name as employee_name, e.employee_code, e.department, e.position,
+             e.branch_id, b.name AS branch_name
       FROM attendance_logs a
       JOIN employees e ON e.id = a.employee_id
+      LEFT JOIN branches b ON b.id = e.branch_id
       WHERE a.work_date = ?
       ORDER BY a.time_in DESC
       `
     )
     .all(today) as unknown as AttendanceLog[];
+
+  const todayLogs = filterBranchId
+    ? allTodayLogs.filter((l) => l.branch_id === filterBranchId)
+    : allTodayLogs;
 
   const todaySchedules = db
     .prepare('SELECT * FROM shift_schedules WHERE work_date = ?')
@@ -1268,6 +1455,8 @@ app.get('/api/admin/dashboard', requireAdmin, (_req: AuthedRequest, res: Respons
       employee_id: emp.id,
       employee_code: emp.employee_code,
       employee_name: emp.full_name,
+      branch_id: emp.branch_id,
+      branch_name: emp.branch_name ?? '',
       department: emp.department,
       shift_label: isRestDay
         ? 'Rest Day'
@@ -1309,15 +1498,27 @@ app.get('/api/admin/dashboard', requireAdmin, (_req: AuthedRequest, res: Respons
 
   // Build Needs-Attention exceptions across the current cutoff (plus any older open punches)
   const settings = getSettings();
-  const cutoffLogs = db
-    .prepare(
-      `SELECT a.*, e.full_name as employee_name, e.department
-       FROM attendance_logs a
-       JOIN employees e ON e.id = a.employee_id
-       WHERE a.work_date >= ? OR (a.work_date < ? AND a.time_out IS NULL)
-       ORDER BY a.work_date DESC, e.full_name ASC`
-    )
-    .all(cutoffStart, today) as unknown as AttendanceLog[];
+  const cutoffLogs = (
+    filterBranchId
+      ? db
+          .prepare(
+            `SELECT a.*, e.full_name as employee_name, e.department, e.branch_id
+             FROM attendance_logs a
+             JOIN employees e ON e.id = a.employee_id
+             WHERE e.branch_id = ? AND (a.work_date >= ? OR (a.work_date < ? AND a.time_out IS NULL))
+             ORDER BY a.work_date DESC, e.full_name ASC`
+          )
+          .all(filterBranchId, cutoffStart, today)
+      : db
+          .prepare(
+            `SELECT a.*, e.full_name as employee_name, e.department, e.branch_id
+             FROM attendance_logs a
+             JOIN employees e ON e.id = a.employee_id
+             WHERE a.work_date >= ? OR (a.work_date < ? AND a.time_out IS NULL)
+             ORDER BY a.work_date DESC, e.full_name ASC`
+          )
+          .all(cutoffStart, today)
+  ) as unknown as AttendanceLog[];
 
   const approvedOtRows = db
     .prepare(
@@ -1407,24 +1608,92 @@ app.get('/api/admin/dashboard', requireAdmin, (_req: AuthedRequest, res: Respons
   const openPreviousDays = exceptions.filter((e) => e.kind === 'open_prev').length;
 
   const pendingLeaves = (
-    db.prepare("SELECT COUNT(*) as c FROM leave_requests WHERE status = 'pending'").get() as {
-      c: number;
-    }
-  ).c;
+    filterBranchId
+      ? db
+          .prepare(
+            `SELECT COUNT(*) as c FROM leave_requests r
+             JOIN employees e ON e.id = r.employee_id
+             WHERE r.status = 'pending' AND e.branch_id = ?`
+          )
+          .get(filterBranchId)
+      : db.prepare("SELECT COUNT(*) as c FROM leave_requests WHERE status = 'pending'").get()
+  ) as { c: number };
   const pendingOvertimes = (
-    db.prepare("SELECT COUNT(*) as c FROM overtime_requests WHERE status = 'pending'").get() as {
-      c: number;
-    }
-  ).c;
+    filterBranchId
+      ? db
+          .prepare(
+            `SELECT COUNT(*) as c FROM overtime_requests r
+             JOIN employees e ON e.id = r.employee_id
+             WHERE r.status = 'pending' AND e.branch_id = ?`
+          )
+          .get(filterBranchId)
+      : db.prepare("SELECT COUNT(*) as c FROM overtime_requests WHERE status = 'pending'").get()
+  ) as { c: number };
   const pendingCorrections = (
-    db.prepare("SELECT COUNT(*) as c FROM time_correction_requests WHERE status = 'pending'").get() as {
-      c: number;
-    }
-  ).c;
+    filterBranchId
+      ? db
+          .prepare(
+            `SELECT COUNT(*) as c FROM time_correction_requests r
+             JOIN employees e ON e.id = r.employee_id
+             WHERE r.status = 'pending' AND e.branch_id = ?`
+          )
+          .get(filterBranchId)
+      : db
+          .prepare("SELECT COUNT(*) as c FROM time_correction_requests WHERE status = 'pending'")
+          .get()
+  ) as { c: number };
 
-  const latestPayroll = db
-    .prepare('SELECT * FROM payroll_runs ORDER BY id DESC LIMIT 1')
-    .get() as unknown as PayrollRun | undefined;
+  // Per-branch operational & payroll status summaries
+  const latestRunByBranch = db
+    .prepare(
+      `SELECT pr.*,
+        (SELECT COUNT(*) FROM payroll_items pi WHERE pi.payroll_run_id = pr.id) AS item_count,
+        (SELECT COUNT(*) FROM payroll_items pi WHERE pi.payroll_run_id = pr.id AND pi.is_adjusted = 0) AS pending_count
+       FROM payroll_runs pr
+       WHERE pr.id IN (SELECT MAX(id) FROM payroll_runs GROUP BY branch_id)`
+    )
+    .all() as unknown as Array<PayrollRun & { item_count: number; pending_count: number }>;
+
+  const latestRunMap = new Map<number, PayrollRun & { item_count: number; pending_count: number }>();
+  for (const r of latestRunByBranch) {
+    if (r.branch_id) latestRunMap.set(r.branch_id, r);
+  }
+
+  const branchSummaries = allBranches.map((br) => {
+    const brEmps = allActiveEmployees.filter((e) => e.branch_id === br.id);
+    const brLogs = allTodayLogs.filter((l) => l.branch_id === br.id);
+    const lr = latestRunMap.get(br.id) ?? null;
+    return {
+      id: br.id,
+      name: br.name,
+      business_name: br.business_name,
+      address: br.address,
+      active_employees: brEmps.length,
+      clocked_in: brLogs.filter((l) => l.status === 'Clocked In' || l.status === 'On Break').length,
+      late_today: brLogs.filter((l) => l.late_minutes > 0).length,
+      latest_run: lr
+        ? {
+            id: lr.id,
+            period_start: lr.period_start,
+            period_end: lr.period_end,
+            status: lr.status,
+            total_net: lr.total_net,
+            item_count: lr.item_count,
+            pending_count: lr.pending_count,
+          }
+        : null,
+    };
+  });
+
+  const latestPayroll = filterBranchId
+    ? latestRunMap.get(filterBranchId) ?? null
+    : (db.prepare('SELECT * FROM payroll_runs ORDER BY id DESC LIMIT 1').get() as unknown as
+        | PayrollRun
+        | undefined) ?? null;
+
+  const latestPayrollNet = filterBranchId
+    ? latestPayroll?.total_net ?? 0
+    : round2(branchSummaries.reduce((sum, b) => sum + (b.latest_run?.total_net ?? 0), 0));
 
   const nextHoliday = db
     .prepare('SELECT * FROM holidays WHERE holiday_date >= ? ORDER BY holiday_date ASC LIMIT 1')
@@ -1434,6 +1703,7 @@ app.get('/api/admin/dashboard', requireAdmin, (_req: AuthedRequest, res: Respons
     today,
     cutoff: { start: cutoffStart, end: cutoffEnd },
     nextHoliday: nextHoliday ?? null,
+    branchSummaries,
     stats: {
       totalEmployees,
       clockedIn,
@@ -1443,13 +1713,13 @@ app.get('/api/admin/dashboard', requireAdmin, (_req: AuthedRequest, res: Respons
       undertimeToday,
       openPreviousDays,
       exceptionsCount: exceptions.length,
-      pendingRequests: pendingLeaves + pendingOvertimes + pendingCorrections,
-      latestPayrollNet: latestPayroll?.total_net ?? 0,
+      pendingRequests: pendingLeaves.c + pendingOvertimes.c + pendingCorrections.c,
+      latestPayrollNet,
     },
     todayLogs,
     todayRoster,
     exceptions: exceptions.slice(0, 15),
-    latestPayroll: latestPayroll ?? null,
+    latestPayroll,
   });
 });
 
@@ -1457,9 +1727,14 @@ app.get('/api/admin/dashboard', requireAdmin, (_req: AuthedRequest, res: Respons
 
 app.get('/api/admin/employees', requireAdmin, (_req: AuthedRequest, res: Response) => {
   const employees = (
-    db.prepare('SELECT * FROM employees ORDER BY employee_code ASC').all() as Array<
-      Record<string, unknown>
-    >
+    db
+      .prepare(
+        `SELECT e.*, b.name AS branch_name, b.business_name AS business_name
+         FROM employees e
+         LEFT JOIN branches b ON b.id = e.branch_id
+         ORDER BY e.employee_code ASC`
+      )
+      .all() as Array<Record<string, unknown>>
   ).map((emp) => sanitizeEmployee(emp));
   res.json({ employees });
 });
@@ -1479,20 +1754,30 @@ app.post('/api/admin/employees', requireAdmin, (req: AuthedRequest, res: Respons
     return;
   }
   try {
+    const defaultBranch = db
+      .prepare('SELECT id FROM branches ORDER BY id ASC LIMIT 1')
+      .get() as { id: number } | undefined;
+    const resolvedBranchId =
+      b.branch_id && Number.isFinite(Number(b.branch_id))
+        ? Number(b.branch_id)
+        : defaultBranch?.id ?? null;
+
     const info = db
       .prepare(
         `
         INSERT INTO employees (
-          employee_code, full_name, department, position, employment_status,
+          employee_code, full_name, branch_id, department, position, employment_status,
           hire_date, pay_basis, base_rate, allowance_per_cutoff, rest_days_per_week,
-          shift_start, shift_end, sss_no, philhealth_no, pagibig_no, tin_no,
+          shift_start, shift_end, sss_no, philhealth_no, pagibig_no,
+          has_sss, has_philhealth, has_pagibig, tin_no,
           email, phone, vl_credits, sl_credits, sil_credits, kiosk_pin, is_active
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `
       )
       .run(
         b.employee_code.trim(),
         b.full_name.trim(),
+        resolvedBranchId,
         b.department.trim(),
         b.position.trim(),
         b.employment_status ?? 'Regular',
@@ -1506,6 +1791,9 @@ app.post('/api/admin/employees', requireAdmin, (req: AuthedRequest, res: Respons
         b.sss_no ?? '',
         b.philhealth_no ?? '',
         b.pagibig_no ?? '',
+        b.has_sss ? 1 : 0,
+        b.has_philhealth ? 1 : 0,
+        b.has_pagibig ? 1 : 0,
         b.tin_no ?? '',
         b.email ?? '',
         b.phone ?? '',
@@ -1549,13 +1837,22 @@ app.put('/api/admin/employees/:id', requireAdmin, (req: AuthedRequest, res: Resp
     return;
   }
   try {
+    const defaultBranch = db
+      .prepare('SELECT id FROM branches ORDER BY id ASC LIMIT 1')
+      .get() as { id: number } | undefined;
+    const resolvedBranchId =
+      b.branch_id && Number.isFinite(Number(b.branch_id))
+        ? Number(b.branch_id)
+        : defaultBranch?.id ?? null;
+
     db.prepare(
       `
       UPDATE employees SET
-        employee_code = ?, full_name = ?, department = ?, position = ?,
+        employee_code = ?, full_name = ?, branch_id = ?, department = ?, position = ?,
         employment_status = ?, hire_date = ?, pay_basis = ?, base_rate = ?,
         allowance_per_cutoff = ?, rest_days_per_week = ?, shift_start = ?, shift_end = ?,
-        sss_no = ?, philhealth_no = ?, pagibig_no = ?, tin_no = ?,
+        sss_no = ?, philhealth_no = ?, pagibig_no = ?,
+        has_sss = ?, has_philhealth = ?, has_pagibig = ?, tin_no = ?,
         email = ?, phone = ?, vl_credits = ?, sl_credits = ?, sil_credits = ?,
         kiosk_pin = ?, is_active = ?
       WHERE id = ?
@@ -1563,6 +1860,7 @@ app.put('/api/admin/employees/:id', requireAdmin, (req: AuthedRequest, res: Resp
     ).run(
       b.employee_code?.trim() ?? '',
       b.full_name?.trim() ?? '',
+      resolvedBranchId,
       b.department?.trim() ?? '',
       b.position?.trim() ?? '',
       b.employment_status ?? 'Regular',
@@ -1576,6 +1874,9 @@ app.put('/api/admin/employees/:id', requireAdmin, (req: AuthedRequest, res: Resp
       b.sss_no ?? '',
       b.philhealth_no ?? '',
       b.pagibig_no ?? '',
+      b.has_sss ? 1 : 0,
+      b.has_philhealth ? 1 : 0,
+      b.has_pagibig ? 1 : 0,
       b.tin_no ?? '',
       b.email ?? '',
       b.phone ?? '',
@@ -1623,10 +1924,11 @@ app.delete('/api/admin/employees/:id', requireAdmin, (req: AuthedRequest, res: R
 // --- DTR / ATTENDANCE ---
 
 app.get('/api/admin/attendance', requireAdmin, (req: AuthedRequest, res: Response) => {
-  const { start, end, employee_id } = req.query as {
+  const { start, end, employee_id, branch_id } = req.query as {
     start?: string;
     end?: string;
     employee_id?: string;
+    branch_id?: string;
   };
 
   const conditions: string[] = [];
@@ -1644,14 +1946,21 @@ app.get('/api/admin/attendance', requireAdmin, (req: AuthedRequest, res: Respons
     conditions.push('a.employee_id = ?');
     params.push(Number(employee_id));
   }
+  if (branch_id && Number(branch_id) > 0) {
+    conditions.push('(e.branch_id = ? OR a.punch_branch_id = ?)');
+    params.push(Number(branch_id), Number(branch_id));
+  }
 
   const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
   const logs = db
     .prepare(
       `
-      SELECT a.*, e.full_name as employee_name, e.employee_code, e.department
+      SELECT a.*, e.full_name as employee_name, e.employee_code, e.department,
+             e.branch_id, b.name AS branch_name, pb.name AS punch_branch_name
       FROM attendance_logs a
       JOIN employees e ON e.id = a.employee_id
+      LEFT JOIN branches b ON b.id = e.branch_id
+      LEFT JOIN branches pb ON pb.id = a.punch_branch_id
       ${where}
       ORDER BY a.work_date DESC, e.full_name ASC
       `
@@ -1693,6 +2002,22 @@ app.get('/api/admin/attendance', requireAdmin, (req: AuthedRequest, res: Respons
       allowed_break_minutes: settings.allowed_break_minutes,
     },
   });
+});
+
+app.get('/api/admin/punch-photo', requireAdmin, async (req: AuthedRequest, res: Response) => {
+  const key = typeof req.query.key === 'string' ? req.query.key.trim() : '';
+  if (!key || !isValidPhotoKey(key)) {
+    res.status(400).json({ error: 'Invalid photo key.' });
+    return;
+  }
+  const item = await photoStorage.get(key);
+  if (!item) {
+    res.status(404).json({ error: 'Punch photo not found.' });
+    return;
+  }
+  res.setHeader('Content-Type', item.contentType);
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  res.send(item.data);
 });
 
 app.put('/api/admin/attendance/:id', requireAdmin, (_req: AuthedRequest, res: Response) => {
@@ -2049,6 +2374,116 @@ app.get('/api/admin/settings', requireAdmin, (_req: AuthedRequest, res: Response
   res.json({ settings: getSettings() });
 });
 
+// --- CONFIGURABLE BRANCHES / BUSINESSES ---
+
+app.get('/api/admin/branches', requireAdmin, (_req: AuthedRequest, res: Response) => {
+  const branches = db
+    .prepare(
+      `
+      SELECT b.id, b.name, b.business_name, b.address, b.tin, b.created_at,
+        (SELECT COUNT(*) FROM employees e WHERE e.branch_id = b.id AND e.is_active = 1) AS employee_count,
+        (SELECT COUNT(*) FROM payroll_runs pr WHERE pr.branch_id = b.id AND pr.status = 'draft') AS draft_runs,
+        (SELECT COUNT(*) FROM payroll_items pi
+           JOIN payroll_runs pr ON pr.id = pi.payroll_run_id
+          WHERE pr.branch_id = b.id AND pr.status = 'draft' AND pi.is_adjusted = 0) AS pending_adjustments
+      FROM branches b
+      ORDER BY b.id ASC
+      `
+    )
+    .all();
+  res.json({ branches });
+});
+
+app.post('/api/admin/branches', requireAdmin, (req: AuthedRequest, res: Response) => {
+  const { name, business_name, address, tin } = req.body as Partial<Branch>;
+  const cleanName = name?.trim();
+  if (!cleanName) {
+    res.status(400).json({ error: 'Branch name is required.' });
+    return;
+  }
+  const cleanBiz = (business_name ?? '').trim();
+  const cleanAddr = (address ?? '').trim();
+  const cleanTin = (tin ?? '').trim();
+  try {
+    const info = db
+      .prepare('INSERT INTO branches (name, business_name, address, tin) VALUES (?, ?, ?, ?)')
+      .run(cleanName, cleanBiz, cleanAddr, cleanTin);
+    const created = db
+      .prepare(
+        `SELECT id, name, business_name, address, tin, created_at,
+                0 AS employee_count, 0 AS draft_runs, 0 AS pending_adjustments
+         FROM branches WHERE id = ?`
+      )
+      .get(info.lastInsertRowid);
+    res.status(201).json({ branch: created });
+  } catch {
+    res.status(400).json({ error: `Branch "${cleanName}" already exists.` });
+  }
+});
+
+app.put('/api/admin/branches/:id', requireAdmin, (req: AuthedRequest, res: Response) => {
+  const id = Number(req.params.id);
+  const { name, business_name, address, tin } = req.body as Partial<Branch>;
+  const cleanName = name?.trim();
+  if (!cleanName) {
+    res.status(400).json({ error: 'Branch name is required.' });
+    return;
+  }
+  const existing = db.prepare('SELECT id FROM branches WHERE id = ?').get(id);
+  if (!existing) {
+    res.status(404).json({ error: 'Branch not found.' });
+    return;
+  }
+  try {
+    db.prepare(
+      'UPDATE branches SET name = ?, business_name = ?, address = ?, tin = ? WHERE id = ?'
+    ).run(cleanName, (business_name ?? '').trim(), (address ?? '').trim(), (tin ?? '').trim(), id);
+    const updated = db
+      .prepare(
+        `SELECT b.id, b.name, b.business_name, b.address, b.tin, b.created_at,
+          (SELECT COUNT(*) FROM employees e WHERE e.branch_id = b.id AND e.is_active = 1) AS employee_count,
+          (SELECT COUNT(*) FROM payroll_runs pr WHERE pr.branch_id = b.id AND pr.status = 'draft') AS draft_runs,
+          (SELECT COUNT(*) FROM payroll_items pi
+             JOIN payroll_runs pr ON pr.id = pi.payroll_run_id
+            WHERE pr.branch_id = b.id AND pr.status = 'draft' AND pi.is_adjusted = 0) AS pending_adjustments
+         FROM branches b WHERE b.id = ?`
+      )
+      .get(id);
+    res.json({ branch: updated });
+  } catch {
+    res.status(400).json({ error: `Branch "${cleanName}" already exists.` });
+  }
+});
+
+app.delete('/api/admin/branches/:id', requireAdmin, (req: AuthedRequest, res: Response) => {
+  const id = Number(req.params.id);
+  const totalBranches = (db.prepare('SELECT COUNT(*) AS c FROM branches').get() as { c: number }).c;
+  if (totalBranches <= 1) {
+    res.status(409).json({ error: 'Cannot delete the last remaining branch.' });
+    return;
+  }
+  const empCount = (
+    db.prepare('SELECT COUNT(*) AS c FROM employees WHERE branch_id = ?').get(id) as { c: number }
+  ).c;
+  if (empCount > 0) {
+    res.status(409).json({
+      error: `Cannot delete this branch — ${empCount} employee${empCount === 1 ? ' is' : 's are'} still assigned to it. Reassign them first.`,
+    });
+    return;
+  }
+  const runCount = (
+    db.prepare('SELECT COUNT(*) AS c FROM payroll_runs WHERE branch_id = ?').get(id) as { c: number }
+  ).c;
+  if (runCount > 0) {
+    res.status(409).json({
+      error: `Cannot delete this branch — ${runCount} payroll run${runCount === 1 ? '' : 's'} belong to it.`,
+    });
+    return;
+  }
+  db.prepare('DELETE FROM branches WHERE id = ?').run(id);
+  res.json({ ok: true });
+});
+
 // --- CONFIGURABLE DEPARTMENTS ---
 
 app.get('/api/admin/departments', requireAdmin, (_req: AuthedRequest, res: Response) => {
@@ -2207,7 +2642,11 @@ app.put('/api/admin/settings', requireAdmin, (req: AuthedRequest, res: Response)
       deduct_pagibig = ?,
       deduct_withholding_tax = ?,
       auto_deduct_break = ?,
-      require_approved_ot = ?
+      require_approved_ot = ?,
+      require_photo_time_in = ?,
+      require_photo_break_out = ?,
+      require_photo_break_in = ?,
+      require_photo_time_out = ?
     WHERE id = 1
     `
   ).run(
@@ -2236,7 +2675,27 @@ app.put('/api/admin/settings', requireAdmin, (req: AuthedRequest, res: Response)
         : 0
       : cur.deduct_withholding_tax,
     b.auto_deduct_break !== undefined ? (b.auto_deduct_break ? 1 : 0) : cur.auto_deduct_break,
-    b.require_approved_ot !== undefined ? (b.require_approved_ot ? 1 : 0) : cur.require_approved_ot
+    b.require_approved_ot !== undefined ? (b.require_approved_ot ? 1 : 0) : cur.require_approved_ot,
+    b.require_photo_time_in !== undefined
+      ? b.require_photo_time_in
+        ? 1
+        : 0
+      : cur.require_photo_time_in ?? 1,
+    b.require_photo_break_out !== undefined
+      ? b.require_photo_break_out
+        ? 1
+        : 0
+      : cur.require_photo_break_out ?? 1,
+    b.require_photo_break_in !== undefined
+      ? b.require_photo_break_in
+        ? 1
+        : 0
+      : cur.require_photo_break_in ?? 1,
+    b.require_photo_time_out !== undefined
+      ? b.require_photo_time_out
+        ? 1
+        : 0
+      : cur.require_photo_time_out ?? 1
   );
 
   res.json({ settings: getSettings() });
@@ -2244,29 +2703,76 @@ app.put('/api/admin/settings', requireAdmin, (req: AuthedRequest, res: Response)
 
 // --- PHILIPPINE PAYROLL ENGINE ---
 
-app.get('/api/admin/payroll', requireAdmin, (_req: AuthedRequest, res: Response) => {
-  const runs = db.prepare('SELECT * FROM payroll_runs ORDER BY id DESC').all();
+function hydratePayrollItem<T extends Record<string, unknown>>(row: T | undefined) {
+  if (!row) return row;
+  return {
+    ...row,
+    other_deductions: normalizeOtherDeductions(row.other_deductions),
+  };
+}
+
+app.get('/api/admin/payroll', requireAdmin, (req: AuthedRequest, res: Response) => {
+  const branchIdParam = req.query.branch_id ? Number(req.query.branch_id) : null;
+  const filterBranchId =
+    branchIdParam && Number.isFinite(branchIdParam) && branchIdParam > 0 ? branchIdParam : null;
+
+  const baseQuery = `
+    SELECT pr.*,
+      b.name AS branch_name,
+      b.business_name AS business_name,
+      (SELECT COUNT(*) FROM payroll_items pi WHERE pi.payroll_run_id = pr.id) AS item_count,
+      (SELECT COUNT(*) FROM payroll_items pi WHERE pi.payroll_run_id = pr.id AND pi.is_adjusted = 0) AS pending_count
+    FROM payroll_runs pr
+    LEFT JOIN branches b ON b.id = pr.branch_id
+  `;
+
+  const runs = filterBranchId
+    ? db.prepare(`${baseQuery} WHERE pr.branch_id = ? ORDER BY pr.id DESC`).all(filterBranchId)
+    : db.prepare(`${baseQuery} ORDER BY pr.id DESC`).all();
+
   res.json({ runs });
 });
 
 app.get('/api/admin/payroll/:id', requireAdmin, (req: AuthedRequest, res: Response) => {
   const id = Number(req.params.id);
-  const run = db.prepare('SELECT * FROM payroll_runs WHERE id = ?').get(id);
+  const run = db
+    .prepare(
+      `SELECT pr.*, b.name AS branch_name, b.business_name AS business_name
+       FROM payroll_runs pr
+       LEFT JOIN branches b ON b.id = pr.branch_id
+       WHERE pr.id = ?`
+    )
+    .get(id) as (PayrollRun & { branch_id?: number | null }) | undefined;
   if (!run) {
     res.status(404).json({ error: 'Payroll run not found.' });
     return;
   }
-  const items = db
-    .prepare('SELECT * FROM payroll_items WHERE payroll_run_id = ? ORDER BY employee_code ASC')
-    .all(id);
-  res.json({ run, items, settings: getSettings() });
+  const branch = run.branch_id
+    ? db.prepare('SELECT * FROM branches WHERE id = ?').get(run.branch_id)
+    : null;
+  const rawItems = db
+    .prepare(
+      `SELECT p.*, COALESCE(e.rest_days_per_week, 1) AS rest_days_per_week
+       FROM payroll_items p
+       LEFT JOIN employees e ON e.id = p.employee_id
+       WHERE p.payroll_run_id = ?
+       ORDER BY p.employee_code ASC`
+    )
+    .all(id) as Array<Record<string, unknown>>;
+  res.json({
+    run,
+    branch: branch ?? null,
+    items: rawItems.map((r) => hydratePayrollItem(r)),
+    settings: getSettings(),
+  });
 });
 
 app.post('/api/admin/payroll/run', requireAdmin, (req: AuthedRequest, res: Response) => {
-  const { period_start, period_end, pay_date } = req.body as {
+  const { period_start, period_end, pay_date, branch_id } = req.body as {
     period_start?: string;
     period_end?: string;
     pay_date?: string;
+    branch_id?: number;
   };
   if (!period_start || !period_end || !pay_date) {
     res.status(400).json({ error: 'Period start, period end, and pay date are required.' });
@@ -2277,10 +2783,36 @@ app.post('/api/admin/payroll/run', requireAdmin, (req: AuthedRequest, res: Respo
     return;
   }
 
+  const defaultBranch = db
+    .prepare('SELECT id FROM branches ORDER BY id ASC LIMIT 1')
+    .get() as { id: number } | undefined;
+  const resolvedBranchId =
+    branch_id && Number.isFinite(Number(branch_id)) ? Number(branch_id) : defaultBranch?.id ?? null;
+
+  if (!resolvedBranchId) {
+    res.status(400).json({ error: 'Please create a branch first before generating payroll.' });
+    return;
+  }
+
+  const branch = db.prepare('SELECT * FROM branches WHERE id = ?').get(resolvedBranchId);
+  if (!branch) {
+    res.status(404).json({ error: 'Selected branch not found.' });
+    return;
+  }
+
   const settings = getSettings();
   const employees = db
-    .prepare('SELECT * FROM employees WHERE is_active = 1 ORDER BY employee_code ASC')
-    .all() as unknown as Employee[];
+    .prepare(
+      'SELECT * FROM employees WHERE is_active = 1 AND branch_id = ? ORDER BY employee_code ASC'
+    )
+    .all(resolvedBranchId) as unknown as Employee[];
+
+  if (employees.length === 0) {
+    res.status(400).json({
+      error: 'No active employees are assigned to this branch yet.',
+    });
+    return;
+  }
 
   const holidays = db
     .prepare('SELECT * FROM holidays WHERE holiday_date >= ? AND holiday_date <= ?')
@@ -2356,10 +2888,11 @@ app.post('/api/admin/payroll/run', requireAdmin, (req: AuthedRequest, res: Respo
   const runId = withTransaction(() => {
     const runInfo = db
       .prepare(
-        `INSERT INTO payroll_runs (period_start, period_end, pay_date, pay_frequency, status, total_gross, total_deductions, total_net)
-         VALUES (?, ?, ?, ?, 'draft', ?, ?, ?)`
+        `INSERT INTO payroll_runs (branch_id, period_start, period_end, pay_date, pay_frequency, status, total_gross, total_deductions, total_net)
+         VALUES (?, ?, ?, ?, ?, 'draft', ?, ?, ?)`
       )
       .run(
+        resolvedBranchId,
         period_start,
         period_end,
         pay_date,
@@ -2375,10 +2908,13 @@ app.post('/api/admin/payroll/run', requireAdmin, (req: AuthedRequest, res: Respo
         payroll_run_id, employee_id, employee_name, employee_code, department, position,
         pay_basis, base_rate, days_worked, absent_days, paid_leave_days, regular_hours, overtime_hours, night_diff_hours,
         late_minutes, undertime_minutes, basic_pay, overtime_pay, night_diff_pay, holiday_pay,
-        allowance_pay, late_undertime_deduction, gross_pay,
+        allowance_pay, cash_incentive, late_undertime_deduction, gross_pay,
+        apply_sss, apply_philhealth, apply_pagibig,
         sss_ee, sss_er, philhealth_ee, philhealth_er, pagibig_ee, pagibig_er,
-        withholding_tax, total_deductions, net_pay, thirteenth_month_accrual
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        withholding_tax, constant_deductions,
+        sss_loan, pagibig_loan, cash_borrow, cash_advance, other_deductions, non_constant_deductions,
+        total_deductions, net_pay, thirteenth_month_accrual, adjustment_notes, is_adjusted
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     for (const line of computedLines) {
@@ -2404,8 +2940,12 @@ app.post('/api/admin/payroll/run', requireAdmin, (req: AuthedRequest, res: Respo
         line.night_diff_pay,
         line.holiday_pay,
         line.allowance_pay,
+        line.cash_incentive,
         line.late_undertime_deduction,
         line.gross_pay,
+        line.apply_sss,
+        line.apply_philhealth,
+        line.apply_pagibig,
         line.sss_ee,
         line.sss_er,
         line.philhealth_ee,
@@ -2413,9 +2953,18 @@ app.post('/api/admin/payroll/run', requireAdmin, (req: AuthedRequest, res: Respo
         line.pagibig_ee,
         line.pagibig_er,
         line.withholding_tax,
+        line.constant_deductions,
+        line.sss_loan,
+        line.pagibig_loan,
+        line.cash_borrow,
+        line.cash_advance,
+        JSON.stringify(line.other_deductions ?? []),
+        line.non_constant_deductions,
         line.total_deductions,
         line.net_pay,
-        line.thirteenth_month_accrual
+        line.thirteenth_month_accrual,
+        line.adjustment_notes,
+        line.is_adjusted
       );
     }
 
@@ -2423,15 +2972,327 @@ app.post('/api/admin/payroll/run', requireAdmin, (req: AuthedRequest, res: Respo
   });
 
   const run = db.prepare('SELECT * FROM payroll_runs WHERE id = ?').get(runId);
-  const items = db
-    .prepare('SELECT * FROM payroll_items WHERE payroll_run_id = ? ORDER BY employee_code ASC')
-    .all(runId);
+  const rawItems = db
+    .prepare(
+      `SELECT p.*, COALESCE(e.rest_days_per_week, 1) AS rest_days_per_week
+       FROM payroll_items p
+       LEFT JOIN employees e ON e.id = p.employee_id
+       WHERE p.payroll_run_id = ?
+       ORDER BY p.employee_code ASC`
+    )
+    .all(runId) as Array<Record<string, unknown>>;
 
-  res.status(201).json({ run, items });
+  res.status(201).json({ run, items: rawItems.map((r) => hydratePayrollItem(r)) });
 });
+
+app.patch(
+  '/api/admin/payroll/:id/items/:itemId',
+  requireAdmin,
+  (req: AuthedRequest, res: Response) => {
+    const runId = Number(req.params.id);
+    const itemId = Number(req.params.itemId);
+
+    const run = db.prepare('SELECT * FROM payroll_runs WHERE id = ?').get(runId) as
+      | PayrollRun
+      | undefined;
+    if (!run) {
+      res.status(404).json({ error: 'Payroll run not found.' });
+      return;
+    }
+    if (run.status === 'finalized') {
+      res.status(409).json({ error: 'Cannot edit adjustments on a finalized payroll run.' });
+      return;
+    }
+
+    const existingItem = db
+      .prepare(
+        `SELECT p.*, COALESCE(e.rest_days_per_week, 1) AS rest_days_per_week
+         FROM payroll_items p
+         LEFT JOIN employees e ON e.id = p.employee_id
+         WHERE p.id = ? AND p.payroll_run_id = ?`
+      )
+      .get(itemId, runId) as (PayrollItem & { rest_days_per_week?: number }) | undefined;
+
+    if (!existingItem) {
+      res.status(404).json({ error: 'Payroll item not found in this run.' });
+      return;
+    }
+
+    const body = req.body as Partial<{
+      cash_incentive: number;
+      apply_sss: boolean | number;
+      apply_philhealth: boolean | number;
+      apply_pagibig: boolean | number;
+      sss_loan: number;
+      pagibig_loan: number;
+      cash_borrow: number;
+      cash_advance: number;
+      other_deductions: Array<{ name?: string; amount?: number }>;
+      adjustment_notes: string;
+    }>;
+
+    const numericFields = [
+      ['Cash Incentive', body.cash_incentive ?? existingItem.cash_incentive],
+      ['SSS Loan', body.sss_loan ?? existingItem.sss_loan],
+      ['Pag-IBIG Loan', body.pagibig_loan ?? existingItem.pagibig_loan],
+      ['Cash Borrow', body.cash_borrow ?? existingItem.cash_borrow],
+      ['Cash Advance', body.cash_advance ?? existingItem.cash_advance],
+    ] as const;
+
+    for (const [label, rawVal] of numericFields) {
+      const n = Number(rawVal);
+      if (!Number.isFinite(n) || n < 0) {
+        res.status(400).json({ error: `${label} must be a non-negative number.` });
+        return;
+      }
+    }
+
+    let validatedOtherDeductions: OtherDeduction[] = normalizeOtherDeductions(
+      existingItem.other_deductions
+    );
+    if (body.other_deductions !== undefined) {
+      if (!Array.isArray(body.other_deductions)) {
+        res.status(400).json({ error: 'Other deductions must be a list.' });
+        return;
+      }
+      validatedOtherDeductions = [];
+      for (const entry of body.other_deductions) {
+        const name = String(entry?.name ?? '').trim();
+        const rawAmt = entry?.amount === undefined || entry?.amount === null ? 0 : Number(entry.amount);
+        if (!name && (!Number.isFinite(rawAmt) || rawAmt === 0)) continue;
+        if (!Number.isFinite(rawAmt) || rawAmt < 0) {
+          res.status(400).json({ error: 'Other deduction amounts must be non-negative numbers.' });
+          return;
+        }
+        if (rawAmt > 0 && !name) {
+          res.status(400).json({ error: 'Please enter a name for every other deduction with an amount.' });
+          return;
+        }
+        if (rawAmt > 0) {
+          validatedOtherDeductions.push({ name: name.slice(0, 100), amount: round2(rawAmt) });
+        }
+      }
+    }
+
+    const settings = getSettings();
+    const recomputed = applyPayrollItemAdjustments(
+      existingItem,
+      {
+        cash_incentive: Number(body.cash_incentive ?? existingItem.cash_incentive ?? 0),
+        apply_sss:
+          body.apply_sss !== undefined ? Boolean(body.apply_sss) : Boolean(existingItem.apply_sss),
+        apply_philhealth:
+          body.apply_philhealth !== undefined
+            ? Boolean(body.apply_philhealth)
+            : Boolean(existingItem.apply_philhealth),
+        apply_pagibig:
+          body.apply_pagibig !== undefined
+            ? Boolean(body.apply_pagibig)
+            : Boolean(existingItem.apply_pagibig),
+        sss_loan: Number(body.sss_loan ?? existingItem.sss_loan ?? 0),
+        pagibig_loan: Number(body.pagibig_loan ?? existingItem.pagibig_loan ?? 0),
+        cash_borrow: Number(body.cash_borrow ?? existingItem.cash_borrow ?? 0),
+        cash_advance: Number(body.cash_advance ?? existingItem.cash_advance ?? 0),
+        other_deductions: validatedOtherDeductions,
+        adjustment_notes:
+          body.adjustment_notes !== undefined
+            ? String(body.adjustment_notes)
+            : existingItem.adjustment_notes ?? '',
+      },
+      existingItem.rest_days_per_week,
+      settings,
+      run.pay_frequency
+    );
+
+    withTransaction(() => {
+      db.prepare(
+        `UPDATE payroll_items SET
+          cash_incentive = ?,
+          gross_pay = ?,
+          apply_sss = ?,
+          apply_philhealth = ?,
+          apply_pagibig = ?,
+          sss_ee = ?,
+          sss_er = ?,
+          philhealth_ee = ?,
+          philhealth_er = ?,
+          pagibig_ee = ?,
+          pagibig_er = ?,
+          withholding_tax = ?,
+          constant_deductions = ?,
+          sss_loan = ?,
+          pagibig_loan = ?,
+          cash_borrow = ?,
+          cash_advance = ?,
+          other_deductions = ?,
+          non_constant_deductions = ?,
+          total_deductions = ?,
+          net_pay = ?,
+          adjustment_notes = ?,
+          is_adjusted = 1
+        WHERE id = ? AND payroll_run_id = ?`
+      ).run(
+        recomputed.cash_incentive,
+        recomputed.gross_pay,
+        recomputed.apply_sss,
+        recomputed.apply_philhealth,
+        recomputed.apply_pagibig,
+        recomputed.sss_ee,
+        recomputed.sss_er,
+        recomputed.philhealth_ee,
+        recomputed.philhealth_er,
+        recomputed.pagibig_ee,
+        recomputed.pagibig_er,
+        recomputed.withholding_tax,
+        recomputed.constant_deductions,
+        recomputed.sss_loan,
+        recomputed.pagibig_loan,
+        recomputed.cash_borrow,
+        recomputed.cash_advance,
+        JSON.stringify(recomputed.other_deductions),
+        recomputed.non_constant_deductions,
+        recomputed.total_deductions,
+        recomputed.net_pay,
+        recomputed.adjustment_notes,
+        itemId,
+        runId
+      );
+
+      const totals = db
+        .prepare(
+          `SELECT
+            COALESCE(SUM(gross_pay), 0) AS total_gross,
+            COALESCE(SUM(total_deductions), 0) AS total_deductions,
+            COALESCE(SUM(net_pay), 0) AS total_net
+           FROM payroll_items
+           WHERE payroll_run_id = ?`
+        )
+        .get(runId) as { total_gross: number; total_deductions: number; total_net: number };
+
+      db.prepare(
+        `UPDATE payroll_runs SET total_gross = ?, total_deductions = ?, total_net = ? WHERE id = ?`
+      ).run(
+        round2(totals.total_gross),
+        round2(totals.total_deductions),
+        round2(totals.total_net),
+        runId
+      );
+    });
+
+    const updatedRun = db.prepare('SELECT * FROM payroll_runs WHERE id = ?').get(runId);
+    const updatedItem = db
+      .prepare(
+        `SELECT p.*, COALESCE(e.rest_days_per_week, 1) AS rest_days_per_week
+         FROM payroll_items p
+         LEFT JOIN employees e ON e.id = p.employee_id
+         WHERE p.id = ? AND p.payroll_run_id = ?`
+      )
+      .get(itemId, runId) as Record<string, unknown> | undefined;
+
+    res.json({ run: updatedRun, item: hydratePayrollItem(updatedItem) });
+  }
+);
+
+app.patch(
+  '/api/admin/payroll/:id/items/:itemId/status',
+  requireAdmin,
+  (req: AuthedRequest, res: Response) => {
+    const runId = Number(req.params.id);
+    const itemId = Number(req.params.itemId);
+    const { is_adjusted } = req.body as { is_adjusted?: boolean | number };
+
+    const run = db.prepare('SELECT id, status FROM payroll_runs WHERE id = ?').get(runId) as
+      | { id: number; status: string }
+      | undefined;
+    if (!run) {
+      res.status(404).json({ error: 'Payroll run not found.' });
+      return;
+    }
+    if (run.status === 'finalized') {
+      res.status(409).json({ error: 'Cannot change status on a finalized payroll run.' });
+      return;
+    }
+
+    const nextStatus = is_adjusted ? 1 : 0;
+    const info = db
+      .prepare('UPDATE payroll_items SET is_adjusted = ? WHERE id = ? AND payroll_run_id = ?')
+      .run(nextStatus, itemId, runId);
+
+    if (info.changes === 0) {
+      res.status(404).json({ error: 'Payroll item not found in this run.' });
+      return;
+    }
+
+    const updatedItem = db
+      .prepare(
+        `SELECT p.*, COALESCE(e.rest_days_per_week, 1) AS rest_days_per_week
+         FROM payroll_items p
+         LEFT JOIN employees e ON e.id = p.employee_id
+         WHERE p.id = ? AND p.payroll_run_id = ?`
+      )
+      .get(itemId, runId) as Record<string, unknown> | undefined;
+
+    res.json({ item: hydratePayrollItem(updatedItem) });
+  }
+);
+
+app.post(
+  '/api/admin/payroll/:id/mark-all-adjusted',
+  requireAdmin,
+  (req: AuthedRequest, res: Response) => {
+    const runId = Number(req.params.id);
+    const run = db.prepare('SELECT id, status FROM payroll_runs WHERE id = ?').get(runId) as
+      | { id: number; status: string }
+      | undefined;
+    if (!run) {
+      res.status(404).json({ error: 'Payroll run not found.' });
+      return;
+    }
+    if (run.status === 'finalized') {
+      res.status(409).json({ error: 'Payroll run is already finalized.' });
+      return;
+    }
+
+    db.prepare('UPDATE payroll_items SET is_adjusted = 1 WHERE payroll_run_id = ?').run(runId);
+
+    const updatedRun = db.prepare('SELECT * FROM payroll_runs WHERE id = ?').get(runId);
+    const rawItems = db
+      .prepare(
+        `SELECT p.*, COALESCE(e.rest_days_per_week, 1) AS rest_days_per_week
+         FROM payroll_items p
+         LEFT JOIN employees e ON e.id = p.employee_id
+         WHERE p.payroll_run_id = ?
+         ORDER BY p.employee_code ASC`
+      )
+      .all(runId) as Array<Record<string, unknown>>;
+
+    res.json({ run: updatedRun, items: rawItems.map((r) => hydratePayrollItem(r)) });
+  }
+);
 
 app.patch('/api/admin/payroll/:id/finalize', requireAdmin, (req: AuthedRequest, res: Response) => {
   const id = Number(req.params.id);
+  const existing = db.prepare('SELECT id, status FROM payroll_runs WHERE id = ?').get(id) as
+    | { id: number; status: string }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Payroll run not found.' });
+    return;
+  }
+
+  const pendingRow = db
+    .prepare(
+      'SELECT COUNT(*) AS cnt FROM payroll_items WHERE payroll_run_id = ? AND is_adjusted = 0'
+    )
+    .get(id) as { cnt: number };
+
+  if (pendingRow.cnt > 0) {
+    res.status(409).json({
+      error: `${pendingRow.cnt} employee${pendingRow.cnt === 1 ? ' is' : 's are'} still in Not Adjusted. Adjust or mark all employees ready before finalizing.`,
+    });
+    return;
+  }
+
   db.prepare("UPDATE payroll_runs SET status = 'finalized' WHERE id = ?").run(id);
   const run = db.prepare('SELECT * FROM payroll_runs WHERE id = ?').get(id);
   res.json({ run });
@@ -2544,9 +3405,17 @@ app.get('/api/admin/schedules', requireAdmin, (req: AuthedRequest, res: Response
     return;
   }
   const settings = getSettings();
+  const branches = db
+    .prepare('SELECT id, name, business_name, address, tin, created_at FROM branches ORDER BY id ASC')
+    .all();
   const employees = db
     .prepare(
-      'SELECT id, employee_code, full_name, department, position, shift_start, shift_end FROM employees WHERE is_active = 1 ORDER BY department ASC, full_name ASC'
+      `SELECT e.id, e.employee_code, e.full_name, e.branch_id, COALESCE(b.name, '') as branch_name,
+              e.department, e.position, e.shift_start, e.shift_end
+       FROM employees e
+       LEFT JOIN branches b ON b.id = e.branch_id
+       WHERE e.is_active = 1
+       ORDER BY COALESCE(b.name, 'zzzz') ASC, e.department ASC, e.full_name ASC`
     )
     .all();
   const presets = db.prepare('SELECT * FROM shift_presets ORDER BY is_rest_day ASC, id ASC').all();
@@ -2556,6 +3425,7 @@ app.get('/api/admin/schedules', requireAdmin, (req: AuthedRequest, res: Response
 
   res.json({
     company_name: settings.company_name,
+    branches,
     employees,
     presets,
     schedules,
@@ -2610,9 +3480,10 @@ app.put('/api/admin/schedules', requireAdmin, (req: AuthedRequest, res: Response
 });
 
 app.post('/api/admin/schedules/copy-week', requireAdmin, (req: AuthedRequest, res: Response) => {
-  const { source_start, target_start } = req.body as {
+  const { source_start, target_start, branch_id } = req.body as {
     source_start?: string;
     target_start?: string;
+    branch_id?: number | null;
   };
   if (!source_start || !target_start) {
     res.status(400).json({ error: 'source_start and target_start are required.' });
@@ -2625,9 +3496,20 @@ app.post('/api/admin/schedules/copy-week', requireAdmin, (req: AuthedRequest, re
   };
 
   const sourceEnd = addDays(source_start, 6);
-  const sourceRows = db
-    .prepare('SELECT * FROM shift_schedules WHERE work_date >= ? AND work_date <= ?')
-    .all(source_start, sourceEnd) as unknown as ShiftSchedule[];
+  const filterBranchId = branch_id && Number(branch_id) > 0 ? Number(branch_id) : null;
+  const sourceRows = (
+    filterBranchId
+      ? db
+          .prepare(
+            `SELECT s.* FROM shift_schedules s
+             JOIN employees e ON e.id = s.employee_id
+             WHERE s.work_date >= ? AND s.work_date <= ? AND e.branch_id = ?`
+          )
+          .all(source_start, sourceEnd, filterBranchId)
+      : db
+          .prepare('SELECT * FROM shift_schedules WHERE work_date >= ? AND work_date <= ?')
+          .all(source_start, sourceEnd)
+  ) as unknown as ShiftSchedule[];
 
   const upsert = db.prepare(
     `
@@ -2714,25 +3596,37 @@ app.post('/api/admin/schedules/autofill', requireAdmin, (req: AuthedRequest, res
 });
 
 app.post('/api/admin/schedules/clear-week', requireAdmin, (req: AuthedRequest, res: Response) => {
-  const { start, end, department } = req.body as {
+  const { start, end, department, branch_id } = req.body as {
     start?: string;
     end?: string;
     department?: string;
+    branch_id?: number | null;
   };
   if (!start || !end) {
     res.status(400).json({ error: 'start and end dates are required.' });
     return;
   }
 
-  let info;
+  const empConditions: string[] = [];
+  const params: Array<string | number> = [start, end];
   if (department) {
+    empConditions.push('department = ?');
+    params.push(department);
+  }
+  if (branch_id && Number(branch_id) > 0) {
+    empConditions.push('branch_id = ?');
+    params.push(Number(branch_id));
+  }
+
+  let info;
+  if (empConditions.length > 0) {
     info = db
       .prepare(
         `DELETE FROM shift_schedules
          WHERE work_date >= ? AND work_date <= ?
-           AND employee_id IN (SELECT id FROM employees WHERE department = ?)`
+           AND employee_id IN (SELECT id FROM employees WHERE ${empConditions.join(' AND ')})`
       )
-      .run(start, end, department);
+      .run(...params);
   } else {
     info = db
       .prepare('DELETE FROM shift_schedules WHERE work_date >= ? AND work_date <= ?')

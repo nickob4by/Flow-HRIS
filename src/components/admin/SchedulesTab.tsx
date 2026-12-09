@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { Fragment, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
+  Building2,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -17,12 +18,14 @@ import { apiFetch } from '../../lib/api';
 import { toPhtDateString } from '../../lib/format';
 import { downloadStyledExcel } from '../../lib/excelExport';
 import { ConfirmDialog } from '../ConfirmDialog';
-import type { ShiftPreset, ShiftSchedule } from '../../../server/types';
+import type { Branch, ShiftPreset, ShiftSchedule } from '../../../server/types';
 
 interface ScheduleEmployee {
   id: number;
   employee_code: string;
   full_name: string;
+  branch_id?: number | null;
+  branch_name?: string;
   department: string;
   position: string;
   shift_start: string;
@@ -98,6 +101,8 @@ export function SchedulesTab() {
   const today = toPhtDateString();
   const [weekStart, setWeekStart] = useState(() => getMondayOf(today));
   const [companyName, setCompanyName] = useState('FLOW Lounge & Bar');
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [branchFilter, setBranchFilter] = useState<number | 'all'>('all');
   const [employees, setEmployees] = useState<ScheduleEmployee[]>([]);
   const [presets, setPresets] = useState<ShiftPreset[]>([]);
   const [schedules, setSchedules] = useState<ShiftSchedule[]>([]);
@@ -138,11 +143,13 @@ export function SchedulesTab() {
     try {
       const data = await apiFetch<{
         company_name: string;
+        branches?: Branch[];
         employees: ScheduleEmployee[];
         presets: ShiftPreset[];
         schedules: ShiftSchedule[];
       }>(`/api/admin/schedules?start=${weekStart}&end=${weekEnd}`, { auth: true });
       setCompanyName(data.company_name);
+      setBranches(data.branches ?? []);
       setEmployees(data.employees);
       setPresets(data.presets);
       setSchedules(data.schedules);
@@ -163,15 +170,48 @@ export function SchedulesTab() {
     return map;
   }, [schedules]);
 
+  const activeBranch = useMemo(
+    () => (branchFilter === 'all' ? null : branches.find((b) => b.id === branchFilter) ?? null),
+    [branches, branchFilter]
+  );
+
+  const branchScopedEmployees = useMemo(
+    () =>
+      branchFilter === 'all'
+        ? employees
+        : employees.filter((e) => e.branch_id === branchFilter),
+    [employees, branchFilter]
+  );
+
   const departments = useMemo(
-    () => Array.from(new Set(employees.map((e) => e.department))).sort(),
-    [employees]
+    () => Array.from(new Set(branchScopedEmployees.map((e) => e.department))).sort(),
+    [branchScopedEmployees]
   );
 
   const visibleEmployees = useMemo(
-    () => (deptFilter ? employees.filter((e) => e.department === deptFilter) : employees),
-    [employees, deptFilter]
+    () =>
+      deptFilter
+        ? branchScopedEmployees.filter((e) => e.department === deptFilter)
+        : branchScopedEmployees,
+    [branchScopedEmployees, deptFilter]
   );
+
+  const groupedByBranch = useMemo(() => {
+    const groups = new Map<string, { id: number | null; name: string; employees: ScheduleEmployee[] }>();
+    for (const emp of visibleEmployees) {
+      const key = emp.branch_id ? String(emp.branch_id) : 'unassigned';
+      const name = emp.branch_name || 'Unassigned Branch';
+      const existing = groups.get(key);
+      if (existing) {
+        existing.employees.push(emp);
+      } else {
+        groups.set(key, { id: emp.branch_id ?? null, name, employees: [emp] });
+      }
+    }
+    return Array.from(groups.values());
+  }, [visibleEmployees]);
+
+  const showBranchGroupHeaders = branchFilter === 'all' && branches.length > 0;
 
   const dailyCounts = useMemo(() => {
     return weekDates.map((date) => {
@@ -231,12 +271,17 @@ export function SchedulesTab() {
     const res = await apiFetch<{ copied: number }>('/api/admin/schedules/copy-week', {
       method: 'POST',
       auth: true,
-      body: JSON.stringify({ source_start: prevStart, target_start: weekStart }),
+      body: JSON.stringify({
+        source_start: prevStart,
+        target_start: weekStart,
+        branch_id: branchFilter === 'all' ? undefined : branchFilter,
+      }),
     });
+    const scopeLabel = activeBranch ? ` for ${activeBranch.name}` : '';
     setNotice(
       res.copied > 0
-        ? `Copied ${res.copied} shift assignments from previous week.`
-        : 'No shifts found in previous week to copy.'
+        ? `Copied ${res.copied} shift assignments${scopeLabel} from previous week.`
+        : `No shifts found in previous week${scopeLabel} to copy.`
     );
     load();
   };
@@ -254,12 +299,14 @@ export function SchedulesTab() {
         start: weekStart,
         end: weekEnd,
         department: deptFilter || undefined,
+        branch_id: branchFilter === 'all' ? undefined : branchFilter,
       }),
     });
+    const scopeLabel = activeBranch ? ` for ${activeBranch.name}` : '';
     setNotice(
       res.cleared > 0
-        ? `Cleared ${res.cleared} shift assignments for this week.`
-        : 'This week is already empty.'
+        ? `Cleared ${res.cleared} shift assignments${scopeLabel} for this week.`
+        : `This week${scopeLabel} is already empty.`
     );
     load();
   };
@@ -325,9 +372,11 @@ export function SchedulesTab() {
   };
 
   const handleExportExcel = async () => {
+    const branchSuffix = activeBranch ? ` · Branch: ${activeBranch.name}` : ' · All Branches';
     const deptSuffix = deptFilter ? ` · Department: ${deptFilter}` : '';
     const rows = visibleEmployees.map((emp) => [
       emp.full_name,
+      emp.branch_name || 'Unassigned',
       emp.department,
       emp.position,
       ...weekDates.map((date) => {
@@ -342,17 +391,23 @@ export function SchedulesTab() {
       'Daily Headcount',
       '',
       '',
+      '',
       ...dailyCounts.map((dc) => (dc.off > 0 ? `${dc.onDuty} In · ${dc.off} OFF` : `${dc.onDuty} In`)),
     ];
 
+    const branchSlug = activeBranch
+      ? `_${activeBranch.name.replace(/[^a-zA-Z0-9]+/g, '_')}`
+      : '';
+
     await downloadStyledExcel({
-      filename: `Shift_Schedule_${weekStart}_to_${weekEnd}.xlsx`,
+      filename: `Shift_Schedule${branchSlug}_${weekStart}_to_${weekEnd}.xlsx`,
       sheetName: 'Weekly Schedule',
-      companyName,
+      companyName: activeBranch?.business_name || companyName,
       title: 'Weekly Shift Schedule',
-      subtitle: `${formatShortDate(weekStart)} – ${formatShortDate(weekEnd)}, ${weekStart.slice(0, 4)}${deptSuffix}`,
+      subtitle: `${formatShortDate(weekStart)} – ${formatShortDate(weekEnd)}, ${weekStart.slice(0, 4)}${branchSuffix}${deptSuffix}`,
       columns: [
         { header: 'Employee', format: 'text', minWidth: 20, bold: true },
+        { header: 'Branch', format: 'text', minWidth: 14 },
         { header: 'Department', format: 'text', minWidth: 14 },
         { header: 'Position', format: 'text', minWidth: 14 },
         ...weekDates.map((d, i) => ({
@@ -365,7 +420,7 @@ export function SchedulesTab() {
       rows,
       customFooterRow: footerRow,
       cellStyle: (_rIdx, cIdx, val) => {
-        if (cIdx < 3) return null;
+        if (cIdx < 4) return null;
         const text = String(val ?? '');
         if (!text) return null;
         if (text.toLowerCase().includes('rest day')) {
@@ -445,9 +500,10 @@ export function SchedulesTab() {
 
     ctx.fillStyle = '#57575f';
     ctx.font = '500 13px "DM Sans", system-ui, sans-serif';
+    const branchSuffix = activeBranch ? ` · Branch: ${activeBranch.name}` : ' · All Branches';
     const deptSuffix = deptFilter ? ` · Department: ${deptFilter}` : ' · All Departments';
     ctx.fillText(
-      `Week of ${formatShortDate(weekStart)} – ${formatShortDate(weekEnd)}, ${weekStart.slice(0, 4)}${deptSuffix}`,
+      `Week of ${formatShortDate(weekStart)} – ${formatShortDate(weekEnd)}, ${weekStart.slice(0, 4)}${branchSuffix}${deptSuffix}`,
       padX + 20,
       padY + 48
     );
@@ -578,6 +634,7 @@ export function SchedulesTab() {
           </p>
           <p className="print-only text-xs text-[var(--ink-secondary)]">
             Week of {formatShortDate(weekStart)} – {formatShortDate(weekEnd)}, {weekStart.slice(0, 4)}
+            {activeBranch ? ` · Branch: ${activeBranch.name}` : ' · All Branches'}
             {deptFilter ? ` · Department: ${deptFilter}` : ' · All Departments'}
             {' · '}
             {visibleEmployees.length} {visibleEmployees.length === 1 ? 'Employee' : 'Employees'}
@@ -611,6 +668,50 @@ export function SchedulesTab() {
           </button>
         </div>
       </div>
+
+      {/* Branch Filter Pills */}
+      {branches.length > 0 && (
+        <div className="no-print flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              setBranchFilter('all');
+              setDeptFilter('');
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
+              branchFilter === 'all'
+                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]'
+            }`}
+          >
+            <Building2 className="h-3.5 w-3.5" aria-hidden="true" />
+            All Branches
+            <span className="font-mono text-[11px] opacity-75">({employees.length})</span>
+          </button>
+          {branches.map((b) => {
+            const count = employees.filter((e) => e.branch_id === b.id).length;
+            const active = branchFilter === b.id;
+            return (
+              <button
+                key={b.id}
+                type="button"
+                onClick={() => {
+                  setBranchFilter(b.id);
+                  setDeptFilter('');
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
+                  active
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]'
+                }`}
+              >
+                {b.name}
+                <span className="font-mono text-[11px] opacity-75">({count})</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* Manager Toolkit Bar */}
       <div className="no-print hris-panel flex flex-wrap items-center justify-between gap-3 p-3.5">
@@ -743,59 +844,86 @@ export function SchedulesTab() {
                   Loading weekly schedule...
                 </td>
               </tr>
+            ) : visibleEmployees.length === 0 ? (
+              <tr>
+                <td colSpan={8} className="px-4 py-10 text-center text-sm text-[var(--ink-muted)]">
+                  No employees found for the selected branch/department filter.
+                </td>
+              </tr>
             ) : (
-              visibleEmployees.map((emp) => (
-                <tr key={emp.id} className="hover:bg-[var(--surface-hover)]/40">
-                  <td className="sticky left-0 z-10 bg-[var(--surface)] px-4 py-3 border-r border-[var(--border)]">
-                    <p className="font-semibold text-sm text-[var(--ink)] whitespace-nowrap">
-                      {emp.full_name}
-                    </p>
-                    <p className="text-[11px] text-[var(--ink-muted)] whitespace-nowrap">
-                      {emp.department} · {emp.position}
-                    </p>
-                  </td>
-                  {weekDates.map((date) => {
-                    const sched = scheduleMap.get(`${emp.id}::${date}`);
-                    return (
+              groupedByBranch.map((group) => (
+                <Fragment key={group.id ?? 'unassigned'}>
+                  {showBranchGroupHeaders && (
+                    <tr className="bg-[var(--surface-subtle)]/90">
                       <td
-                        key={date}
-                        className="border-l border-[var(--border)] p-1.5 align-middle"
+                        colSpan={8}
+                        className="sticky left-0 z-10 border-y border-[var(--border)] px-4 py-2 text-xs font-bold uppercase tracking-wider text-[var(--ink-secondary)]"
                       >
-                        <button
-                          type="button"
-                          onClick={() => openCellEditor(emp, date)}
-                          className={`print-schedule-cell w-full rounded-lg border px-2.5 py-2 text-left transition hover:brightness-95 ${
-                            sched
-                              ? cellStyles(sched.color, sched.is_rest_day)
-                              : 'border-dashed border-[var(--border)] bg-transparent text-[var(--ink-muted)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-subtle)]'
-                          }`}
-                        >
-                          {sched ? (
-                            <>
-                              <p className="font-semibold truncate">
-                                {sched.is_rest_day ? 'Rest Day / OFF' : sched.label}
-                              </p>
-                              {!sched.is_rest_day && (
-                                <p className="mt-0.5 font-mono text-[11px] opacity-85">
-                                  {formatTime12(sched.shift_start)}–{formatTime12(sched.shift_end)}
-                                </p>
-                              )}
-                            </>
-                          ) : (
-                            <>
-                              <span className="no-print block py-1 text-center text-[11px] opacity-70">
-                                + Assign
-                              </span>
-                              <span className="print-only py-1 text-center text-[11px] text-neutral-400">
-                                —
-                              </span>
-                            </>
-                          )}
-                        </button>
+                        <span className="inline-flex items-center gap-1.5">
+                          <Building2 className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+                          {group.name}
+                          <span className="font-mono font-normal text-[var(--ink-muted)]">
+                            ({group.employees.length}{' '}
+                            {group.employees.length === 1 ? 'employee' : 'employees'})
+                          </span>
+                        </span>
                       </td>
-                    );
-                  })}
-                </tr>
+                    </tr>
+                  )}
+                  {group.employees.map((emp) => (
+                    <tr key={emp.id} className="hover:bg-[var(--surface-hover)]/40">
+                      <td className="sticky left-0 z-10 bg-[var(--surface)] px-4 py-3 border-r border-[var(--border)]">
+                        <p className="font-semibold text-sm text-[var(--ink)] whitespace-nowrap">
+                          {emp.full_name}
+                        </p>
+                        <p className="text-[11px] text-[var(--ink-muted)] whitespace-nowrap">
+                          {emp.department} · {emp.position}
+                        </p>
+                      </td>
+                      {weekDates.map((date) => {
+                        const sched = scheduleMap.get(`${emp.id}::${date}`);
+                        return (
+                          <td
+                            key={date}
+                            className="border-l border-[var(--border)] p-1.5 align-middle"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => openCellEditor(emp, date)}
+                              className={`print-schedule-cell w-full rounded-lg border px-2.5 py-2 text-left transition hover:brightness-95 ${
+                                sched
+                                  ? cellStyles(sched.color, sched.is_rest_day)
+                                  : 'border-dashed border-[var(--border)] bg-transparent text-[var(--ink-muted)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-subtle)]'
+                              }`}
+                            >
+                              {sched ? (
+                                <>
+                                  <p className="font-semibold truncate">
+                                    {sched.is_rest_day ? 'Rest Day / OFF' : sched.label}
+                                  </p>
+                                  {!sched.is_rest_day && (
+                                    <p className="mt-0.5 font-mono text-[11px] opacity-85">
+                                      {formatTime12(sched.shift_start)}–{formatTime12(sched.shift_end)}
+                                    </p>
+                                  )}
+                                </>
+                              ) : (
+                                <>
+                                  <span className="no-print block py-1 text-center text-[11px] opacity-70">
+                                    + Assign
+                                  </span>
+                                  <span className="print-only py-1 text-center text-[11px] text-neutral-400">
+                                    —
+                                  </span>
+                                </>
+                              )}
+                            </button>
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </Fragment>
               ))
             )}
           </tbody>

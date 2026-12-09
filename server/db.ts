@@ -209,6 +209,132 @@ const MIGRATIONS: Migration[] = [
       ensureColumn('time_correction_requests', 'proof_image', "TEXT NOT NULL DEFAULT ''");
     },
   },
+  {
+    version: 7,
+    name: 'payroll_constant_non_constant_and_incentive',
+    up: () => {
+      ensureColumn('employees', 'has_sss', 'INTEGER NOT NULL DEFAULT 0');
+      ensureColumn('employees', 'has_philhealth', 'INTEGER NOT NULL DEFAULT 0');
+      ensureColumn('employees', 'has_pagibig', 'INTEGER NOT NULL DEFAULT 0');
+
+      // Existing employees with statutory IDs already on file default to ON
+      db.exec(`
+        UPDATE employees
+        SET
+          has_sss = CASE WHEN TRIM(COALESCE(sss_no, '')) != '' THEN 1 ELSE 0 END,
+          has_philhealth = CASE WHEN TRIM(COALESCE(philhealth_no, '')) != '' THEN 1 ELSE 0 END,
+          has_pagibig = CASE WHEN TRIM(COALESCE(pagibig_no, '')) != '' THEN 1 ELSE 0 END;
+      `);
+
+      ensureColumn('payroll_items', 'cash_incentive', 'REAL NOT NULL DEFAULT 0');
+      ensureColumn('payroll_items', 'apply_sss', 'INTEGER NOT NULL DEFAULT 0');
+      ensureColumn('payroll_items', 'apply_philhealth', 'INTEGER NOT NULL DEFAULT 0');
+      ensureColumn('payroll_items', 'apply_pagibig', 'INTEGER NOT NULL DEFAULT 0');
+      ensureColumn('payroll_items', 'constant_deductions', 'REAL NOT NULL DEFAULT 0');
+      ensureColumn('payroll_items', 'sss_loan', 'REAL NOT NULL DEFAULT 0');
+      ensureColumn('payroll_items', 'pagibig_loan', 'REAL NOT NULL DEFAULT 0');
+      ensureColumn('payroll_items', 'cash_borrow', 'REAL NOT NULL DEFAULT 0');
+      ensureColumn('payroll_items', 'cash_advance', 'REAL NOT NULL DEFAULT 0');
+      ensureColumn('payroll_items', 'non_constant_deductions', 'REAL NOT NULL DEFAULT 0');
+      ensureColumn('payroll_items', 'adjustment_notes', "TEXT NOT NULL DEFAULT ''");
+
+      // Backfill historical payroll items so existing runs display cleanly
+      db.exec(`
+        UPDATE payroll_items
+        SET
+          apply_sss = CASE WHEN sss_ee > 0 THEN 1 ELSE 0 END,
+          apply_philhealth = CASE WHEN philhealth_ee > 0 THEN 1 ELSE 0 END,
+          apply_pagibig = CASE WHEN pagibig_ee > 0 THEN 1 ELSE 0 END,
+          constant_deductions = ROUND(sss_ee + philhealth_ee + pagibig_ee, 2);
+      `);
+    },
+  },
+  {
+    version: 8,
+    name: 'payroll_items_is_adjusted',
+    up: () => {
+      ensureColumn('payroll_items', 'is_adjusted', 'INTEGER NOT NULL DEFAULT 0');
+
+      // Historical finalized runs are already complete; mark their items adjusted
+      db.exec(`
+        UPDATE payroll_items
+        SET is_adjusted = 1
+        WHERE payroll_run_id IN (
+          SELECT id FROM payroll_runs WHERE status = 'finalized'
+        );
+      `);
+    },
+  },
+  {
+    version: 9,
+    name: 'payroll_items_other_deductions',
+    up: () => {
+      ensureColumn('payroll_items', 'other_deductions', "TEXT NOT NULL DEFAULT '[]'");
+    },
+  },
+  {
+    version: 10,
+    name: 'multi_branch_support',
+    up: () => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS branches (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          name TEXT NOT NULL UNIQUE,
+          business_name TEXT NOT NULL DEFAULT '',
+          address TEXT NOT NULL DEFAULT '',
+          tin TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+      `);
+      ensureColumn('employees', 'branch_id', 'INTEGER REFERENCES branches(id)');
+      ensureColumn('payroll_runs', 'branch_id', 'INTEGER REFERENCES branches(id)');
+
+      const existingBranch = db
+        .prepare('SELECT id FROM branches ORDER BY id ASC LIMIT 1')
+        .get() as { id: number } | undefined;
+
+      let defaultBranchId = existingBranch?.id;
+      if (!defaultBranchId) {
+        const cfg = db
+          .prepare('SELECT company_name, company_address, company_tin FROM settings WHERE id = 1')
+          .get() as
+          | { company_name: string; company_address: string; company_tin: string }
+          | undefined;
+        const info = db
+          .prepare(
+            `INSERT INTO branches (name, business_name, address, tin)
+             VALUES (?, ?, ?, ?)`
+          )
+          .run(
+            'Main Branch',
+            cfg?.company_name ?? 'FLOW Lounge & Bar',
+            cfg?.company_address ?? '',
+            cfg?.company_tin ?? ''
+          );
+        defaultBranchId = Number(info.lastInsertRowid);
+      }
+
+      db.prepare('UPDATE employees SET branch_id = ? WHERE branch_id IS NULL').run(defaultBranchId);
+      db.prepare('UPDATE payroll_runs SET branch_id = ? WHERE branch_id IS NULL').run(
+        defaultBranchId
+      );
+    },
+  },
+  {
+    version: 11,
+    name: 'punch_photo_proof_and_branch',
+    up: () => {
+      ensureColumn('settings', 'require_photo_time_in', 'INTEGER NOT NULL DEFAULT 1');
+      ensureColumn('settings', 'require_photo_break_out', 'INTEGER NOT NULL DEFAULT 1');
+      ensureColumn('settings', 'require_photo_break_in', 'INTEGER NOT NULL DEFAULT 1');
+      ensureColumn('settings', 'require_photo_time_out', 'INTEGER NOT NULL DEFAULT 1');
+      ensureColumn('attendance_logs', 'punch_branch_id', 'INTEGER REFERENCES branches(id)');
+      ensureColumn('attendance_logs', 'time_in_photo', 'TEXT');
+      ensureColumn('attendance_logs', 'break_out_photo', 'TEXT');
+      ensureColumn('attendance_logs', 'break_in_photo', 'TEXT');
+      ensureColumn('attendance_logs', 'time_out_photo', 'TEXT');
+    },
+  },
 ];
 
 function runMigrations(): void {
@@ -278,7 +404,11 @@ export function initDatabase(): void {
       deduct_pagibig INTEGER NOT NULL DEFAULT 1,
       deduct_withholding_tax INTEGER NOT NULL DEFAULT 1,
       auto_deduct_break INTEGER NOT NULL DEFAULT 1,
-      require_approved_ot INTEGER NOT NULL DEFAULT 1
+      require_approved_ot INTEGER NOT NULL DEFAULT 1,
+      require_photo_time_in INTEGER NOT NULL DEFAULT 1,
+      require_photo_break_out INTEGER NOT NULL DEFAULT 1,
+      require_photo_break_in INTEGER NOT NULL DEFAULT 1,
+      require_photo_time_out INTEGER NOT NULL DEFAULT 1
     );
 
     CREATE TABLE IF NOT EXISTS admins (
@@ -289,10 +419,20 @@ export function initDatabase(): void {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS branches (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL UNIQUE,
+      business_name TEXT NOT NULL DEFAULT '',
+      address TEXT NOT NULL DEFAULT '',
+      tin TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
     CREATE TABLE IF NOT EXISTS employees (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       employee_code TEXT NOT NULL UNIQUE,
       full_name TEXT NOT NULL,
+      branch_id INTEGER REFERENCES branches(id),
       department TEXT NOT NULL,
       position TEXT NOT NULL,
       employment_status TEXT NOT NULL DEFAULT 'Regular',
@@ -306,6 +446,9 @@ export function initDatabase(): void {
       sss_no TEXT NOT NULL DEFAULT '',
       philhealth_no TEXT NOT NULL DEFAULT '',
       pagibig_no TEXT NOT NULL DEFAULT '',
+      has_sss INTEGER NOT NULL DEFAULT 0,
+      has_philhealth INTEGER NOT NULL DEFAULT 0,
+      has_pagibig INTEGER NOT NULL DEFAULT 0,
       tin_no TEXT NOT NULL DEFAULT '',
       email TEXT NOT NULL DEFAULT '',
       phone TEXT NOT NULL DEFAULT '',
@@ -320,11 +463,16 @@ export function initDatabase(): void {
     CREATE TABLE IF NOT EXISTS attendance_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       employee_id INTEGER NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+      punch_branch_id INTEGER REFERENCES branches(id),
       work_date TEXT NOT NULL,
       time_in TEXT,
       break_out TEXT,
       break_in TEXT,
       time_out TEXT,
+      time_in_photo TEXT,
+      break_out_photo TEXT,
+      break_in_photo TEXT,
+      time_out_photo TEXT,
       break_minutes INTEGER NOT NULL DEFAULT 0,
       regular_hours REAL NOT NULL DEFAULT 0,
       overtime_hours REAL NOT NULL DEFAULT 0,
@@ -407,6 +555,7 @@ export function initDatabase(): void {
 
     CREATE TABLE IF NOT EXISTS payroll_runs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
+      branch_id INTEGER REFERENCES branches(id),
       period_start TEXT NOT NULL,
       period_end TEXT NOT NULL,
       pay_date TEXT NOT NULL,
@@ -441,8 +590,12 @@ export function initDatabase(): void {
       night_diff_pay REAL NOT NULL DEFAULT 0,
       holiday_pay REAL NOT NULL DEFAULT 0,
       allowance_pay REAL NOT NULL DEFAULT 0,
+      cash_incentive REAL NOT NULL DEFAULT 0,
       late_undertime_deduction REAL NOT NULL DEFAULT 0,
       gross_pay REAL NOT NULL DEFAULT 0,
+      apply_sss INTEGER NOT NULL DEFAULT 0,
+      apply_philhealth INTEGER NOT NULL DEFAULT 0,
+      apply_pagibig INTEGER NOT NULL DEFAULT 0,
       sss_ee REAL NOT NULL DEFAULT 0,
       sss_er REAL NOT NULL DEFAULT 0,
       philhealth_ee REAL NOT NULL DEFAULT 0,
@@ -450,9 +603,18 @@ export function initDatabase(): void {
       pagibig_ee REAL NOT NULL DEFAULT 0,
       pagibig_er REAL NOT NULL DEFAULT 0,
       withholding_tax REAL NOT NULL DEFAULT 0,
+      constant_deductions REAL NOT NULL DEFAULT 0,
+      sss_loan REAL NOT NULL DEFAULT 0,
+      pagibig_loan REAL NOT NULL DEFAULT 0,
+      cash_borrow REAL NOT NULL DEFAULT 0,
+      cash_advance REAL NOT NULL DEFAULT 0,
+      other_deductions TEXT NOT NULL DEFAULT '[]',
+      non_constant_deductions REAL NOT NULL DEFAULT 0,
       total_deductions REAL NOT NULL DEFAULT 0,
       net_pay REAL NOT NULL DEFAULT 0,
-      thirteenth_month_accrual REAL NOT NULL DEFAULT 0
+      thirteenth_month_accrual REAL NOT NULL DEFAULT 0,
+      adjustment_notes TEXT NOT NULL DEFAULT '',
+      is_adjusted INTEGER NOT NULL DEFAULT 0
     );
   `);
 
@@ -787,5 +949,14 @@ function seedDefaults(): void {
     db.prepare(
       'INSERT INTO overtime_requests (employee_id, work_date, hours, reason, status) VALUES (?, ?, ?, ?, ?)'
     ).run(employees[1].id, yesterday, 2, 'VIP private event closing & inventory', 'pending');
+  }
+
+  // Ensure every employee has a valid branch_id (handles fresh installs where seedDefaults runs after migrations)
+  const firstBranch = db.prepare('SELECT id FROM branches ORDER BY id ASC LIMIT 1').get() as
+    | { id: number }
+    | undefined;
+  if (firstBranch) {
+    db.prepare('UPDATE employees SET branch_id = ? WHERE branch_id IS NULL').run(firstBranch.id);
+    db.prepare('UPDATE payroll_runs SET branch_id = ? WHERE branch_id IS NULL').run(firstBranch.id);
   }
 }

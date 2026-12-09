@@ -17,11 +17,12 @@ import { apiFetch } from '../../lib/api';
 import { formatPeso, toPhtDateString } from '../../lib/format';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { NotificationBanner } from '../NotificationBanner';
-import type { Department, Employee, EmploymentStatus, PayBasis } from '../../../server/types';
+import type { Branch, Department, Employee, EmploymentStatus, PayBasis } from '../../../server/types';
 
 const EMPTY_FORM = {
   employee_code: '',
   full_name: '',
+  branch_id: 0,
   department: 'Operations',
   position: '',
   employment_status: 'Regular' as EmploymentStatus,
@@ -35,6 +36,9 @@ const EMPTY_FORM = {
   sss_no: '',
   philhealth_no: '',
   pagibig_no: '',
+  has_sss: 0,
+  has_philhealth: 0,
+  has_pagibig: 0,
   tin_no: '',
   email: '',
   phone: '',
@@ -47,8 +51,10 @@ const EMPTY_FORM = {
 
 export function EmployeesTab() {
   const [employees, setEmployees] = useState<Employee[]>([]);
+  const [branches, setBranches] = useState<Branch[]>([]);
   const [configuredDepts, setConfiguredDepts] = useState<Department[]>([]);
   const [loading, setLoading] = useState(true);
+  const [branchFilter, setBranchFilter] = useState<number | 'all'>('all');
   const [search, setSearch] = useState('');
   const [deptFilter, setDeptFilter] = useState('');
   const [basisFilter, setBasisFilter] = useState<'' | PayBasis>('');
@@ -91,6 +97,7 @@ export function EmployeesTab() {
   const filteredEmployees = useMemo(() => {
     const q = search.trim().toLowerCase();
     return employees.filter((e) => {
+      if (branchFilter !== 'all' && e.branch_id !== branchFilter) return false;
       if (deptFilter && e.department !== deptFilter) return false;
       if (basisFilter && e.pay_basis !== basisFilter) return false;
       if (!q) return true;
@@ -99,21 +106,24 @@ export function EmployeesTab() {
         e.employee_code.toLowerCase().includes(q) ||
         e.position.toLowerCase().includes(q) ||
         e.department.toLowerCase().includes(q) ||
+        (e.branch_name ?? '').toLowerCase().includes(q) ||
         e.sss_no.toLowerCase().includes(q) ||
         e.tin_no.toLowerCase().includes(q)
       );
     });
-  }, [employees, search, deptFilter, basisFilter]);
+  }, [employees, branchFilter, search, deptFilter, basisFilter]);
 
   const load = async () => {
     setLoading(true);
     try {
-      const [empRes, deptRes] = await Promise.all([
+      const [empRes, deptRes, branchRes] = await Promise.all([
         apiFetch<{ employees: Employee[] }>('/api/admin/employees', { auth: true }),
         apiFetch<{ departments: Department[] }>('/api/admin/departments', { auth: true }),
+        apiFetch<{ branches: Branch[] }>('/api/admin/branches', { auth: true }),
       ]);
       setEmployees(empRes.employees);
       setConfiguredDepts(deptRes.departments);
+      setBranches(branchRes.branches);
     } finally {
       setLoading(false);
     }
@@ -126,7 +136,9 @@ export function EmployeesTab() {
   const openAdd = () => {
     setEditingId(null);
     const nextCode = `EMP-${String(employees.length + 1).padStart(3, '0')}`;
-    setForm({ ...EMPTY_FORM, employee_code: nextCode });
+    const defaultBranchId =
+      branchFilter !== 'all' ? branchFilter : branches[0]?.id ?? 0;
+    setForm({ ...EMPTY_FORM, employee_code: nextCode, branch_id: defaultBranchId });
     setModalStep(0);
     setError('');
     setModalOpen(true);
@@ -137,6 +149,7 @@ export function EmployeesTab() {
     setForm({
       employee_code: emp.employee_code,
       full_name: emp.full_name,
+      branch_id: emp.branch_id ?? branches[0]?.id ?? 0,
       department: emp.department,
       position: emp.position,
       employment_status: emp.employment_status,
@@ -150,6 +163,9 @@ export function EmployeesTab() {
       sss_no: emp.sss_no,
       philhealth_no: emp.philhealth_no,
       pagibig_no: emp.pagibig_no,
+      has_sss: emp.has_sss ? 1 : 0,
+      has_philhealth: emp.has_philhealth ? 1 : 0,
+      has_pagibig: emp.has_pagibig ? 1 : 0,
       tin_no: emp.tin_no,
       email: emp.email,
       phone: emp.phone,
@@ -318,6 +334,60 @@ export function EmployeesTab() {
         </button>
       </div>
 
+      {/* Branch Tabs */}
+      {branches.length > 0 && (
+        <div
+          role="tablist"
+          aria-label="Filter employees by branch"
+          className="inline-flex flex-wrap gap-1 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-1"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={branchFilter === 'all'}
+            onClick={() => setBranchFilter('all')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+              branchFilter === 'all'
+                ? 'bg-[var(--surface)] text-[var(--ink)] shadow-xs'
+                : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+            }`}
+          >
+            <span>All Branches</span>
+            <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-muted)]">
+              {employees.length}
+            </span>
+          </button>
+          {branches.map((br) => {
+            const count = employees.filter((e) => e.branch_id === br.id).length;
+            const active = branchFilter === br.id;
+            return (
+              <button
+                key={br.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setBranchFilter(br.id)}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  active
+                    ? 'bg-[var(--surface)] text-[var(--ink)] shadow-xs'
+                    : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                }`}
+              >
+                <span>{br.name}</span>
+                {br.business_name && (
+                  <span className="hidden text-[10px] font-normal text-[var(--ink-muted)] md:inline">
+                    · {br.business_name}
+                  </span>
+                )}
+                <span className="rounded bg-[var(--surface-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-muted)]">
+                  {count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* Search & Filter Toolbar */}
       {notice && (
         <NotificationBanner variant="success" message={notice} onDismiss={() => setNotice('')} />
@@ -414,10 +484,31 @@ export function EmployeesTab() {
                       </p>
                     )}
                   </td>
-                  <td className="px-4 py-3.5 text-xs font-mono text-[var(--ink-secondary)] space-y-0.5">
-                    <div>SSS: {emp.sss_no || '—'}</div>
-                    <div>PHIC: {emp.philhealth_no || '—'}</div>
-                    <div>HDMF: {emp.pagibig_no || '—'} · TIN: {emp.tin_no || '—'}</div>
+                  <td className="px-4 py-3.5 text-xs font-mono text-[var(--ink-secondary)] space-y-1">
+                    <div className="flex flex-wrap gap-1">
+                      {[
+                        { active: Boolean(emp.has_sss), label: 'SSS' },
+                        { active: Boolean(emp.has_philhealth), label: 'PHIC' },
+                        { active: Boolean(emp.has_pagibig), label: 'Pag-IBIG' },
+                      ].map((b) => (
+                        <span
+                          key={b.label}
+                          className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                            b.active
+                              ? 'border-[var(--ok-border)] bg-[var(--ok-soft)] text-[var(--ok)]'
+                              : 'border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--ink-muted)] line-through opacity-60'
+                          }`}
+                        >
+                          {b.label}
+                        </span>
+                      ))}
+                    </div>
+                    <div className="text-[11px] text-[var(--ink-muted)]">
+                      SSS: {emp.sss_no || '—'} · PHIC: {emp.philhealth_no || '—'}
+                    </div>
+                    <div className="text-[11px] text-[var(--ink-muted)]">
+                      HDMF: {emp.pagibig_no || '—'}
+                    </div>
                   </td>
                   <td className="px-4 py-3.5 text-xs font-mono text-[var(--ink-secondary)]">
                     VL {emp.vl_credits} · SL {emp.sl_credits} · SIL {emp.sil_credits}
@@ -582,6 +673,29 @@ export function EmployeesTab() {
                         />
                       </div>
                     </div>
+
+                    {branches.length > 0 && (
+                      <div>
+                        <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                          Branch / Business <span className="text-[var(--danger)]">*</span>
+                        </label>
+                        <select
+                          required
+                          value={form.branch_id || branches[0]?.id || ''}
+                          onChange={(e) =>
+                            setForm({ ...form, branch_id: Number(e.target.value) })
+                          }
+                          className="hris-input mt-1.5 w-full px-3 py-2 text-sm"
+                        >
+                          {branches.map((br) => (
+                            <option key={br.id} value={br.id}>
+                              {br.name}
+                              {br.business_name ? ` — ${br.business_name}` : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
 
                     <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
                       <div>
@@ -794,10 +908,57 @@ export function EmployeesTab() {
                   </div>
                 )}
 
-                {/* STEP 3: Statutory IDs & Leave Credits */}
+                {/* STEP 3: Statutory Benefits, IDs & Leave Credits */}
                 {modalStep === 2 && (
                   <div className="space-y-5">
                     <div>
+                      <p className="text-xs font-semibold text-[var(--ink-secondary)]">
+                        Constant Payroll Deductions (Benefits)
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                        Toggle ON if this employee has the benefit. Auto-computed from PH statutory tables on every payroll run.
+                      </p>
+                      <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                        {(
+                          [
+                            { key: 'has_sss', label: 'SSS (2025)' },
+                            { key: 'has_philhealth', label: 'PhilHealth (5%)' },
+                            { key: 'has_pagibig', label: 'Pag-IBIG (HDMF)' },
+                          ] as const
+                        ).map((b) => {
+                          const enabled = Boolean(form[b.key]);
+                          return (
+                            <button
+                              key={b.key}
+                              type="button"
+                              role="switch"
+                              aria-checked={enabled}
+                              onClick={() =>
+                                setForm({ ...form, [b.key]: enabled ? 0 : 1 })
+                              }
+                              className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-left transition ${
+                                enabled
+                                  ? 'border-[var(--ok-border)] bg-[var(--ok-soft)] text-[var(--ink)]'
+                                  : 'border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--ink-muted)]'
+                              }`}
+                            >
+                              <span className="text-xs font-semibold">{b.label}</span>
+                              <span
+                                className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                                  enabled
+                                    ? 'bg-[var(--ok)] text-white'
+                                    : 'bg-[var(--border)] text-[var(--ink-muted)]'
+                                }`}
+                              >
+                                {enabled ? 'ON' : 'OFF'}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="border-t border-[var(--border)] pt-4">
                       <p className="text-xs font-semibold text-[var(--ink-secondary)]">
                         PH Government Statutory IDs{' '}
                         <span className="font-normal text-[var(--ink-muted)]">(optional)</span>
