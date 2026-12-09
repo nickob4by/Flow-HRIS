@@ -1,61 +1,161 @@
 import crypto from 'node:crypto';
-import { createClient, type Client, type InValue, type ResultSet } from '@libsql/client/web';
 
-export type SqlArgs = InValue[];
+export type SqlArg = string | number | boolean | Uint8Array | null | undefined;
+export type SqlArgs = SqlArg[];
 
-export interface TursoDb {
-  client: Client;
-  all<T = Record<string, unknown>>(sql: string, args?: SqlArgs): Promise<T[]>;
-  get<T = Record<string, unknown>>(sql: string, args?: SqlArgs): Promise<T | undefined>;
-  run(sql: string, args?: SqlArgs): Promise<{ rowsAffected: number; lastInsertRowid: number }>;
-  exec(sql: string): Promise<void>;
-  batch(statements: Array<{ sql: string; args?: SqlArgs }>): Promise<ResultSet[]>;
+export interface TursoExecResult {
+  rowsAffected: number;
+  lastInsertRowid: number;
 }
 
-function rowToObject<T>(columns: string[], row: unknown): T {
-  const rec = row as Record<string, unknown>;
-  const out: Record<string, unknown> = {};
-  for (const col of columns) {
-    out[col] = rec[col];
+export interface TursoDb {
+  all<T = Record<string, unknown>>(sql: string, args?: SqlArgs): Promise<T[]>;
+  get<T = Record<string, unknown>>(sql: string, args?: SqlArgs): Promise<T | undefined>;
+  run(sql: string, args?: SqlArgs): Promise<TursoExecResult>;
+  exec(sql: string): Promise<void>;
+  batch(statements: Array<{ sql: string; args?: SqlArgs }>): Promise<TursoExecResult[]>;
+}
+
+interface HranaValue {
+  type: 'null' | 'integer' | 'float' | 'text' | 'blob';
+  value?: string | number;
+  base64?: string;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary);
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+function encodeArg(val: SqlArg): HranaValue {
+  if (val === null || val === undefined) return { type: 'null' };
+  if (typeof val === 'boolean') return { type: 'integer', value: val ? '1' : '0' };
+  if (typeof val === 'number') {
+    if (Number.isInteger(val)) return { type: 'integer', value: String(val) };
+    return { type: 'float', value: val };
   }
-  return out as T;
+  if (val instanceof Uint8Array) return { type: 'blob', base64: bytesToBase64(val) };
+  return { type: 'text', value: String(val) };
+}
+
+function decodeCell(cell: HranaValue): unknown {
+  if (!cell || cell.type === 'null') return null;
+  if (cell.type === 'integer') return Number(cell.value);
+  if (cell.type === 'float') return Number(cell.value);
+  if (cell.type === 'blob') return cell.base64 ? base64ToBytes(cell.base64) : new Uint8Array(0);
+  return cell.value ?? '';
+}
+
+interface HranaExecuteResult {
+  cols: Array<{ name: string | null }>;
+  rows: HranaValue[][];
+  affected_row_count: number;
+  last_insert_rowid: string | null;
 }
 
 export function createTursoDb(url: string, authToken?: string): TursoDb {
-  const client = createClient({
-    url,
-    authToken: authToken || undefined,
-  });
+  const httpBase = url.replace(/^libsql:\/\//i, 'https://').replace(/\/+$/, '');
+  const pipelineUrl = `${httpBase}/v2/pipeline`;
+
+  async function runPipeline(
+    stmts: Array<{ sql: string; args?: SqlArgs }>
+  ): Promise<HranaExecuteResult[]> {
+    const requests = [
+      ...stmts.map((s) => ({
+        type: 'execute',
+        stmt: {
+          sql: s.sql,
+          args: (s.args ?? []).map(encodeArg),
+        },
+      })),
+      { type: 'close' },
+    ];
+
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+
+    const res = await fetch(pipelineUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ requests }),
+    });
+    if (!res.ok) {
+      const txt = await res.text().catch(() => '');
+      throw new Error(`Turso HTTP ${res.status}: ${txt.slice(0, 200)}`);
+    }
+    const json = (await res.json()) as {
+      results: Array<{
+        type: 'ok' | 'error';
+        response?: { result?: HranaExecuteResult };
+        error?: { message?: string };
+      }>;
+    };
+
+    const out: HranaExecuteResult[] = [];
+    for (let i = 0; i < stmts.length; i++) {
+      const r = json.results[i];
+      if (!r || r.type === 'error') {
+        throw new Error(r?.error?.message ?? 'Turso SQL execution failed.');
+      }
+      out.push(r.response!.result!);
+    }
+    return out;
+  }
+
+  function mapRows<T>(result: HranaExecuteResult): T[] {
+    const cols = result.cols.map((c, idx) => c.name ?? `col_${idx}`);
+    return result.rows.map((row) => {
+      const obj: Record<string, unknown> = {};
+      for (let i = 0; i < cols.length; i++) {
+        obj[cols[i]] = decodeCell(row[i]);
+      }
+      return obj as T;
+    });
+  }
 
   return {
-    client,
     async all<T = Record<string, unknown>>(sql: string, args: SqlArgs = []): Promise<T[]> {
-      const rs = await client.execute({ sql, args });
-      return rs.rows.map((r) => rowToObject<T>(rs.columns, r));
+      const [res] = await runPipeline([{ sql, args }]);
+      return mapRows<T>(res);
     },
     async get<T = Record<string, unknown>>(
       sql: string,
       args: SqlArgs = []
     ): Promise<T | undefined> {
-      const rs = await client.execute({ sql, args });
-      if (rs.rows.length === 0) return undefined;
-      return rowToObject<T>(rs.columns, rs.rows[0]);
+      const [res] = await runPipeline([{ sql, args }]);
+      const rows = mapRows<T>(res);
+      return rows[0];
     },
-    async run(sql: string, args: SqlArgs = []) {
-      const rs = await client.execute({ sql, args });
+    async run(sql: string, args: SqlArgs = []): Promise<TursoExecResult> {
+      const [res] = await runPipeline([{ sql, args }]);
       return {
-        rowsAffected: rs.rowsAffected ?? 0,
-        lastInsertRowid: rs.lastInsertRowid !== undefined ? Number(rs.lastInsertRowid) : 0,
+        rowsAffected: res.affected_row_count ?? 0,
+        lastInsertRowid: res.last_insert_rowid ? Number(res.last_insert_rowid) : 0,
       };
     },
     async exec(sql: string): Promise<void> {
-      await client.executeMultiple(sql);
+      const stmts = sql
+        .split(/;\s*(?:\r?\n|$)/)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0 && !s.startsWith('--'));
+      if (stmts.length === 0) return;
+      await runPipeline(stmts.map((s) => ({ sql: s })));
     },
-    async batch(statements: Array<{ sql: string; args?: SqlArgs }>): Promise<ResultSet[]> {
-      return client.batch(
-        statements.map((s) => ({ sql: s.sql, args: s.args ?? [] })),
-        'write'
-      );
+    async batch(statements: Array<{ sql: string; args?: SqlArgs }>): Promise<TursoExecResult[]> {
+      if (statements.length === 0) return [];
+      const results = await runPipeline(statements);
+      return results.map((res) => ({
+        rowsAffected: res.affected_row_count ?? 0,
+        lastInsertRowid: res.last_insert_rowid ? Number(res.last_insert_rowid) : 0,
+      }));
     },
   };
 }
