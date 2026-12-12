@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import QRCode from 'qrcode';
 import {
   AlertTriangle,
   Banknote,
@@ -7,7 +6,6 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
-  Copy,
   Database,
   Download,
   Edit2,
@@ -20,7 +18,6 @@ import {
   Store,
   Trash2,
   Upload,
-  Wifi,
   X,
 } from 'lucide-react';
 import { apiFetch, getAdminToken, setAdminToken } from '../../lib/api';
@@ -131,8 +128,6 @@ export function SettingsTab() {
 
   // System & Backup state
   const [sysInfo, setSysInfo] = useState<SystemInfo | null>(null);
-  const [qrDataUrl, setQrDataUrl] = useState('');
-  const [copiedUrl, setCopiedUrl] = useState(false);
   const [downloadingBackup, setDownloadingBackup] = useState(false);
   const [restoreFile, setRestoreFile] = useState<File | null>(null);
   const [restorePwd, setRestorePwd] = useState('');
@@ -165,12 +160,6 @@ export function SettingsTab() {
     try {
       const info = await apiFetch<SystemInfo>('/api/admin/system/info', { auth: true });
       setSysInfo(info);
-      const dataUrl = await QRCode.toDataURL(info.lan_url, {
-        width: 176,
-        margin: 1,
-        color: { dark: '#141416', light: '#FFFFFF' },
-      });
-      setQrDataUrl(dataUrl);
     } catch {
       // ignore if offline
     }
@@ -270,17 +259,6 @@ export function SettingsTab() {
       setNewPwd('');
     } catch (err) {
       setPwdErr((err as Error).message);
-    }
-  };
-
-  const handleCopyUrl = async () => {
-    if (!sysInfo) return;
-    try {
-      await navigator.clipboard.writeText(sysInfo.lan_url);
-      setCopiedUrl(true);
-      window.setTimeout(() => setCopiedUrl(false), 2000);
-    } catch {
-      // clipboard fallback
     }
   };
 
@@ -1437,7 +1415,7 @@ export function SettingsTab() {
         </form>
       )}
 
-      {/* 5. SYSTEM, LAN QR CODE, BACKUP & PRODUCTION RESET */}
+      {/* 5. SYSTEM, BACKUP & PRODUCTION RESET */}
       {section === 'system' && (
         <div className="space-y-5">
           {sysMsg && (
@@ -1454,71 +1432,6 @@ export function SettingsTab() {
               onDismiss={() => setSysErr('')}
             />
           )}
-
-          {/* Open on Another Device (Wi-Fi + QR Code) */}
-          <div className="hris-panel p-6">
-            <div className="flex flex-col justify-between gap-6 sm:flex-row sm:items-center">
-              <div className="min-w-0 flex-1 space-y-3">
-                <div className="flex items-center gap-2">
-                  <Wifi className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
-                  <h3 className="text-sm font-bold text-[var(--ink)]">
-                    Open on Another Device
-                  </h3>
-                </div>
-                <p className="text-xs leading-relaxed text-[var(--ink-muted)]">
-                  Want to check attendance or payroll from your phone or another laptop? Connect
-                  to the same office Wi-Fi, then scan the QR code or open the link below.
-                </p>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <code className="rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-2 font-mono text-sm font-semibold text-[var(--ink)]">
-                    {sysInfo?.lan_url ?? 'http://localhost:3001'}
-                  </code>
-                  <button
-                    type="button"
-                    onClick={handleCopyUrl}
-                    className="hris-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs"
-                  >
-                    {copiedUrl ? (
-                      <>
-                        <Check className="h-3.5 w-3.5 text-[var(--ok)]" aria-hidden="true" />
-                        Copied
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                        Copy Link
-                      </>
-                    )}
-                  </button>
-                </div>
-
-                <p className="text-xs text-[var(--ink-muted)]">
-                  Keep this computer turned on while other devices are connected.
-                </p>
-              </div>
-
-              {/* High-contrast QR Code (always crisp white background for camera scanning) */}
-              <div className="flex shrink-0 flex-col items-center">
-                <div className="rounded-xl border border-[var(--border)] bg-white p-2.5 shadow-xs">
-                  {qrDataUrl ? (
-                    <img
-                      src={qrDataUrl}
-                      alt={`QR code for ${sysInfo?.lan_url ?? 'FLOW HRIS'}`}
-                      className="h-36 w-36"
-                    />
-                  ) : (
-                    <div className="flex h-36 w-36 items-center justify-center text-xs text-neutral-500">
-                      Generating QR...
-                    </div>
-                  )}
-                </div>
-                <span className="mt-1.5 text-xs font-medium text-[var(--ink-muted)]">
-                  Scan with phone camera
-                </span>
-              </div>
-            </div>
-          </div>
 
           {/* Data Backup & Safety */}
           <div className="hris-panel space-y-4 p-6">
