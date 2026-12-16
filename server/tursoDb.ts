@@ -62,7 +62,8 @@ interface HranaExecuteResult {
 }
 
 export function createTursoDb(url: string, authToken?: string): TursoDb {
-  const httpBase = url.replace(/^libsql:\/\//i, 'https://').replace(/\/+$/, '');
+  const httpBase = url.trim().replace(/^libsql:\/\//i, 'https://').replace(/\/+$/, '');
+  const cleanToken = authToken?.trim();
   const pipelineUrl = `${httpBase}/v2/pipeline`;
 
   async function runPipeline(
@@ -80,7 +81,7 @@ export function createTursoDb(url: string, authToken?: string): TursoDb {
     ];
 
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    if (cleanToken) headers.Authorization = `Bearer ${cleanToken}`;
 
     const res = await fetch(pipelineUrl, {
       method: 'POST',
@@ -199,17 +200,16 @@ export function verifyPinHash(pin: string, stored: string): boolean {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-const initPromises = new Map<string, Promise<void>>();
+const initializedKeys = new Set<string>();
 
 export async function ensureTursoInitialized(
   db: TursoDb,
   cacheKey: string,
   initialAdminPassword?: string
 ): Promise<void> {
-  const existing = initPromises.get(cacheKey);
-  if (existing) return existing;
+  if (initializedKeys.has(cacheKey)) return;
 
-  const promise = (async () => {
+  await (async () => {
     await db.exec(`
       CREATE TABLE IF NOT EXISTS settings (
         id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -272,7 +272,7 @@ export async function ensureTursoInitialized(
         employee_code TEXT NOT NULL UNIQUE,
         full_name TEXT NOT NULL,
         branch_id INTEGER REFERENCES branches(id),
-        department TEXT NOT NULL,
+        department TEXT NOT NULL DEFAULT '',
         position TEXT NOT NULL,
         employment_status TEXT NOT NULL DEFAULT 'Regular',
         hire_date TEXT NOT NULL,
@@ -280,6 +280,7 @@ export async function ensureTursoInitialized(
         base_rate REAL NOT NULL,
         allowance_per_cutoff REAL NOT NULL DEFAULT 0,
         rest_days_per_week INTEGER NOT NULL DEFAULT 1,
+        annual_factor INTEGER,
         shift_start TEXT NOT NULL DEFAULT '09:00',
         shift_end TEXT NOT NULL DEFAULT '18:00',
         sss_no TEXT NOT NULL DEFAULT '',
@@ -316,8 +317,13 @@ export async function ensureTursoInitialized(
         regular_hours REAL NOT NULL DEFAULT 0,
         overtime_hours REAL NOT NULL DEFAULT 0,
         night_diff_hours REAL NOT NULL DEFAULT 0,
+        overtime_night_diff_hours REAL NOT NULL DEFAULT 0,
         late_minutes INTEGER NOT NULL DEFAULT 0,
         undertime_minutes INTEGER NOT NULL DEFAULT 0,
+        early_out_status TEXT NOT NULL DEFAULT 'unreviewed',
+        undertime_leave_type TEXT,
+        undertime_leave_hours REAL NOT NULL DEFAULT 0,
+        hr_discipline_note TEXT NOT NULL DEFAULT '',
         status TEXT NOT NULL DEFAULT 'Present',
         notes TEXT NOT NULL DEFAULT '',
         UNIQUE(employee_id, work_date)
@@ -464,6 +470,24 @@ export async function ensureTursoInitialized(
       );
     `);
 
+    // Idempotent additive column migrations for existing live Turso databases
+    const ensureTursoColumn = async (table: string, col: string, def: string) => {
+      const cols = await db.all<{ name: string }>(`PRAGMA table_info(${table})`);
+      if (!cols.some((c) => c.name === col)) {
+        try {
+          await db.run(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+        } catch (err) {
+          if (!/duplicate column/i.test(String(err))) throw err;
+        }
+      }
+    };
+    await ensureTursoColumn('employees', 'annual_factor', 'INTEGER');
+    await ensureTursoColumn('attendance_logs', 'overtime_night_diff_hours', 'REAL NOT NULL DEFAULT 0');
+    await ensureTursoColumn('attendance_logs', 'early_out_status', "TEXT NOT NULL DEFAULT 'unreviewed'");
+    await ensureTursoColumn('attendance_logs', 'undertime_leave_type', 'TEXT');
+    await ensureTursoColumn('attendance_logs', 'undertime_leave_hours', 'REAL NOT NULL DEFAULT 0');
+    await ensureTursoColumn('attendance_logs', 'hr_discipline_note', "TEXT NOT NULL DEFAULT ''");
+
     // Seed defaults idempotently (clean fresh DB — no sample employees)
     const hasSettings = await db.get<{ id: number }>('SELECT id FROM settings WHERE id = 1');
     if (!hasSettings) {
@@ -541,11 +565,7 @@ export async function ensureTursoInitialized(
         }))
       );
     }
-  })().catch((err) => {
-    initPromises.delete(cacheKey);
-    throw err;
-  });
+  })();
 
-  initPromises.set(cacheKey, promise);
-  return promise;
+  initializedKeys.add(cacheKey);
 }

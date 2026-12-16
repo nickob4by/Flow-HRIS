@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { Hono } from 'hono';
 import { hashPassword, hashPin, verifyPassword } from '../tursoDb.ts';
 import { isValidPhotoKey } from '../edgePhotoStorage.ts';
-import { computeAttendanceMetrics, round2, toPhtDate } from '../phPayroll.ts';
+import { computeAttendanceMetrics, resolveAnnualFactor, round2, toPhtDate } from '../phPayroll.ts';
 import {
   clearAuthFailures,
   formatMins,
@@ -35,11 +35,11 @@ authRoutes.post('/login', async (c) => {
     username?: string;
     password?: string;
   };
-  if (!username || !password) {
-    return c.json({ error: 'Username and password are required.' }, 400);
+  if (!password) {
+    return c.json({ error: 'Admin password is required.' }, 400);
   }
 
-  const cleanUser = username.trim();
+  const cleanUser = (username ?? 'admin').trim() || 'admin';
   const rateKey = `admin:${getClientIp(c)}:${cleanUser.toLowerCase()}`;
   if (isRateLimited(rateKey)) {
     return c.json({ error: 'Too many failed login attempts. Please wait 5 minutes.' }, 429);
@@ -55,7 +55,7 @@ authRoutes.post('/login', async (c) => {
 
   if (!admin || !verifyPassword(password, admin.password_hash)) {
     recordAuthFailure(rateKey);
-    return c.json({ error: 'Invalid admin credentials.' }, 401);
+    return c.json({ error: 'Invalid admin password.' }, 401);
   }
 
   clearAuthFailures(rateKey);
@@ -76,6 +76,7 @@ authRoutes.post('/login', async (c) => {
     admin: {
       id: admin.id,
       username: admin.username,
+      fullName: admin.full_name,
       full_name: admin.full_name,
     },
   });
@@ -213,6 +214,7 @@ adminCoreRoutes.get('/dashboard', async (c) => {
       branch_id: emp.branch_id,
       branch_name: emp.branch_name ?? '',
       department: emp.department,
+      position: emp.position,
       shift_label: isRestDay
         ? 'Rest Day'
         : leaveType
@@ -253,7 +255,7 @@ adminCoreRoutes.get('/dashboard', async (c) => {
 
   const cutoffLogs = filterBranchId
     ? await db.all<AttendanceLog>(
-        `SELECT a.*, e.full_name as employee_name, e.department, e.branch_id
+        `SELECT a.*, e.full_name as employee_name, e.department, e.position, e.branch_id
          FROM attendance_logs a
          JOIN employees e ON e.id = a.employee_id
          WHERE e.branch_id = ? AND (a.work_date >= ? OR (a.work_date < ? AND a.time_out IS NULL))
@@ -261,7 +263,7 @@ adminCoreRoutes.get('/dashboard', async (c) => {
         [filterBranchId, cutoffStart, today]
       )
     : await db.all<AttendanceLog>(
-        `SELECT a.*, e.full_name as employee_name, e.department, e.branch_id
+        `SELECT a.*, e.full_name as employee_name, e.department, e.position, e.branch_id
          FROM attendance_logs a
          JOIN employees e ON e.id = a.employee_id
          WHERE a.work_date >= ? OR (a.work_date < ? AND a.time_out IS NULL)
@@ -287,6 +289,7 @@ adminCoreRoutes.get('/dashboard', async (c) => {
     employee_id: number;
     employee_name: string;
     department: string;
+    position: string;
     work_date: string;
     detail: string;
   }> = [];
@@ -299,19 +302,31 @@ adminCoreRoutes.get('/dashboard', async (c) => {
         employee_id: log.employee_id,
         employee_name: log.employee_name ?? '',
         department: log.department ?? '',
+        position: log.position ?? '',
         work_date: log.work_date,
         detail: 'Missing Time Out (skipped in payroll)',
       });
     }
     if (log.undertime_minutes > 0) {
+      const eoStatus = log.early_out_status ?? 'unreviewed';
+      const utLeave = log.undertime_leave_type
+        ? ` · Charged to ${log.undertime_leave_type} (${log.undertime_leave_hours ?? 0}h)`
+        : '';
+      const eoLabel =
+        eoStatus === 'unapproved'
+          ? 'Unapproved Early-Out (HR Review)'
+          : eoStatus === 'approved'
+            ? 'Approved Early-Out'
+            : 'Undertime';
       exceptions.push({
         id: `ut-${log.id}`,
         kind: 'undertime',
         employee_id: log.employee_id,
         employee_name: log.employee_name ?? '',
         department: log.department ?? '',
+        position: log.position ?? '',
         work_date: log.work_date,
-        detail: `Undertime ${formatMins(log.undertime_minutes)} (${log.regular_hours}h worked)`,
+        detail: `${eoLabel} ${formatMins(log.undertime_minutes)} (${log.regular_hours}h worked)${utLeave}`,
       });
     }
     if (log.late_minutes > 0) {
@@ -321,6 +336,7 @@ adminCoreRoutes.get('/dashboard', async (c) => {
         employee_id: log.employee_id,
         employee_name: log.employee_name ?? '',
         department: log.department ?? '',
+        position: log.position ?? '',
         work_date: log.work_date,
         detail: `Late ${formatMins(log.late_minutes)}`,
       });
@@ -336,6 +352,7 @@ adminCoreRoutes.get('/dashboard', async (c) => {
         employee_id: log.employee_id,
         employee_name: log.employee_name ?? '',
         department: log.department ?? '',
+        position: log.position ?? '',
         work_date: log.work_date,
         detail: `+${Math.floor(log.overtime_hours)}h OT unapproved`,
       });
@@ -347,6 +364,7 @@ adminCoreRoutes.get('/dashboard', async (c) => {
         employee_id: log.employee_id,
         employee_name: log.employee_name ?? '',
         department: log.department ?? '',
+        position: log.position ?? '',
         work_date: log.work_date,
         detail: `No break punched (${log.break_minutes}m auto-deducted)`,
       });
@@ -470,9 +488,9 @@ adminCoreRoutes.get('/employees', async (c) => {
 
 adminCoreRoutes.post('/employees', async (c) => {
   const b = (await c.req.json().catch(() => ({}))) as Partial<Employee>;
-  if (!b.employee_code || !b.full_name || !b.department || !b.position || !b.base_rate || !b.kiosk_pin) {
+  if (!b.employee_code || !b.full_name || !b.position || !b.base_rate || !b.kiosk_pin) {
     return c.json(
-      { error: 'Code, Name, Department, Position, Base Rate, and 4-digit PIN are required.' },
+      { error: 'Code, Name, Position, Base Rate, and 4-digit PIN are required.' },
       400
     );
   }
@@ -499,16 +517,16 @@ adminCoreRoutes.post('/employees', async (c) => {
     const info = await db.run(
       `INSERT INTO employees (
         employee_code, full_name, branch_id, department, position, employment_status,
-        hire_date, pay_basis, base_rate, allowance_per_cutoff, rest_days_per_week,
+        hire_date, pay_basis, base_rate, allowance_per_cutoff, rest_days_per_week, annual_factor,
         shift_start, shift_end, sss_no, philhealth_no, pagibig_no,
         has_sss, has_philhealth, has_pagibig, tin_no,
         email, phone, vl_credits, sl_credits, sil_credits, kiosk_pin, is_active
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         b.employee_code.trim(),
         b.full_name.trim(),
         resolvedBranchId,
-        b.department.trim(),
+        b.department?.trim() ?? '',
         b.position.trim(),
         b.employment_status ?? 'Regular',
         b.hire_date ?? toPhtDate(),
@@ -516,6 +534,7 @@ adminCoreRoutes.post('/employees', async (c) => {
         Number(b.base_rate),
         Number(b.allowance_per_cutoff ?? 0),
         Number(b.rest_days_per_week) === 2 ? 2 : 1,
+        resolveAnnualFactor(b.annual_factor),
         b.shift_start ?? '09:00',
         b.shift_end ?? '18:00',
         b.sss_no ?? '',
@@ -583,7 +602,7 @@ adminCoreRoutes.put('/employees/:id', async (c) => {
       `UPDATE employees SET
         employee_code = ?, full_name = ?, branch_id = ?, department = ?, position = ?,
         employment_status = ?, hire_date = ?, pay_basis = ?, base_rate = ?,
-        allowance_per_cutoff = ?, rest_days_per_week = ?, shift_start = ?, shift_end = ?,
+        allowance_per_cutoff = ?, rest_days_per_week = ?, annual_factor = ?, shift_start = ?, shift_end = ?,
         sss_no = ?, philhealth_no = ?, pagibig_no = ?,
         has_sss = ?, has_philhealth = ?, has_pagibig = ?, tin_no = ?,
         email = ?, phone = ?, vl_credits = ?, sl_credits = ?, sil_credits = ?,
@@ -601,6 +620,7 @@ adminCoreRoutes.put('/employees/:id', async (c) => {
         Number(b.base_rate ?? 0),
         Number(b.allowance_per_cutoff ?? 0),
         Number(b.rest_days_per_week) === 2 ? 2 : 1,
+        resolveAnnualFactor(b.annual_factor),
         b.shift_start ?? '09:00',
         b.shift_end ?? '18:00',
         b.sss_no ?? '',
@@ -698,7 +718,7 @@ adminCoreRoutes.get('/attendance', async (c) => {
 
   const [logs, approved_ot, settings] = await Promise.all([
     db.all(
-      `SELECT a.*, e.full_name as employee_name, e.employee_code, e.department,
+      `SELECT a.*, e.full_name as employee_name, e.employee_code, e.department, e.position,
               e.branch_id, b.name AS branch_name, pb.name AS punch_branch_name
        FROM attendance_logs a
        JOIN employees e ON e.id = a.employee_id
@@ -746,6 +766,109 @@ adminCoreRoutes.get('/punch-photo', async (c) => {
   });
 });
 
+adminCoreRoutes.put('/attendance/:id/undertime', async (c) => {
+  const id = Number(c.req.param('id'));
+  const db = c.get('db');
+  const log = await db.get<AttendanceLog>('SELECT * FROM attendance_logs WHERE id = ?', [id]);
+  if (!log) return c.json({ error: 'Attendance log not found.' }, 404);
+  if ((log.undertime_minutes ?? 0) <= 0) {
+    return c.json({ error: 'This attendance log has no undertime recorded.' }, 400);
+  }
+  if (await isRangeInFinalizedPayroll(db, log.work_date, log.work_date)) {
+    return c.json(
+      { error: 'Cannot modify undertime review — this date falls within a finalized payroll cutoff.' },
+      409
+    );
+  }
+
+  const body = (await c.req.json().catch(() => ({}))) as {
+    early_out_status?: string;
+    charge_leave_type?: string | null;
+    hr_discipline_note?: string;
+  };
+  const nextStatus =
+    body.early_out_status === 'approved' || body.early_out_status === 'unapproved'
+      ? body.early_out_status
+      : 'unreviewed';
+  const nextLeaveType =
+    body.charge_leave_type === 'VL' ||
+    body.charge_leave_type === 'SL' ||
+    body.charge_leave_type === 'SIL'
+      ? body.charge_leave_type
+      : null;
+  const note = String(body.hr_discipline_note ?? '').trim().slice(0, 500);
+
+  const [emp, settings] = await Promise.all([
+    db.get<Employee>('SELECT * FROM employees WHERE id = ?', [log.employee_id]),
+    getSettings(db),
+  ]);
+  if (!emp) return c.json({ error: 'Employee not found.' }, 404);
+
+  const stdHours = settings.standard_hours_per_day || 8;
+  const colFor = (lt: string | null | undefined) =>
+    lt === 'VL' ? 'vl_credits' : lt === 'SL' ? 'sl_credits' : lt === 'SIL' ? 'sil_credits' : null;
+
+  const prevLeaveType = log.undertime_leave_type ?? null;
+  const prevHours = Number(log.undertime_leave_hours ?? 0);
+  const prevCreditDays = prevLeaveType && prevHours > 0 ? round2(prevHours / stdHours) : 0;
+
+  const nextHours = nextLeaveType ? round2(log.undertime_minutes / 60) : 0;
+  const nextCreditDays = nextLeaveType ? round2(nextHours / stdHours) : 0;
+
+  if (nextLeaveType) {
+    const col = colFor(nextLeaveType)!;
+    const currentBalance = Number(emp[col] ?? 0);
+    const effectiveBalance =
+      prevLeaveType === nextLeaveType ? round2(currentBalance + prevCreditDays) : currentBalance;
+    if (nextCreditDays > effectiveBalance + 0.001) {
+      return c.json(
+        {
+          error: `Insufficient ${nextLeaveType} credits: requires ${nextCreditDays}d (${nextHours}h), available ${effectiveBalance}d.`,
+        },
+        400
+      );
+    }
+  }
+
+  const stmts: Array<{ sql: string; args: (string | number | null)[] }> = [];
+  if (prevLeaveType && prevCreditDays > 0) {
+    const prevCol = colFor(prevLeaveType);
+    if (prevCol) {
+      stmts.push({
+        sql: `UPDATE employees SET ${prevCol} = ROUND(${prevCol} + ?, 3) WHERE id = ?`,
+        args: [prevCreditDays, emp.id],
+      });
+    }
+  }
+  if (nextLeaveType && nextCreditDays > 0) {
+    const nextCol = colFor(nextLeaveType)!;
+    stmts.push({
+      sql: `UPDATE employees SET ${nextCol} = MAX(0, ROUND(${nextCol} - ?, 3)) WHERE id = ?`,
+      args: [nextCreditDays, emp.id],
+    });
+  }
+  stmts.push({
+    sql: `UPDATE attendance_logs
+          SET early_out_status = ?, undertime_leave_type = ?, undertime_leave_hours = ?, hr_discipline_note = ?
+          WHERE id = ?`,
+    args: [nextStatus, nextLeaveType, nextHours, note, id],
+  });
+
+  await db.batch(stmts);
+  const updated = await db.get<AttendanceLog>('SELECT * FROM attendance_logs WHERE id = ?', [id]);
+  const updatedEmp = await db.get<Employee>('SELECT * FROM employees WHERE id = ?', [emp.id]);
+  return c.json({
+    log: updated,
+    credits: updatedEmp
+      ? {
+          vl_credits: updatedEmp.vl_credits,
+          sl_credits: updatedEmp.sl_credits,
+          sil_credits: updatedEmp.sil_credits,
+        }
+      : undefined,
+  });
+});
+
 adminCoreRoutes.put('/attendance/:id', (c) =>
   c.json(
     {
@@ -776,19 +899,19 @@ adminCoreRoutes.get('/requests', async (c) => {
   const db = c.get('db');
   const [leaves, overtimes, corrections, finalized_ranges] = await Promise.all([
     db.all(
-      `SELECT l.*, e.full_name as employee_name, e.department
+      `SELECT l.*, e.full_name as employee_name, e.department, e.position
        FROM leave_requests l
        JOIN employees e ON e.id = l.employee_id
        ORDER BY l.id DESC`
     ),
     db.all(
-      `SELECT o.*, e.full_name as employee_name, e.department
+      `SELECT o.*, e.full_name as employee_name, e.department, e.position
        FROM overtime_requests o
        JOIN employees e ON e.id = o.employee_id
        ORDER BY o.id DESC`
     ),
     db.all(
-      `SELECT c.*, e.full_name as employee_name, e.department
+      `SELECT c.*, e.full_name as employee_name, e.department, e.position
        FROM time_correction_requests c
        JOIN employees e ON e.id = c.employee_id
        ORDER BY c.id DESC`
@@ -965,9 +1088,9 @@ adminCoreRoutes.patch('/corrections/:id', async (c) => {
         await db.run(
           `INSERT INTO attendance_logs (
             employee_id, punch_branch_id, work_date, time_in, break_out, break_in, time_out,
-            break_minutes, regular_hours, overtime_hours, night_diff_hours,
+            break_minutes, regular_hours, overtime_hours, night_diff_hours, overtime_night_diff_hours,
             late_minutes, undertime_minutes, status, notes
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             corr.employee_id,
             emp.branch_id ?? null,
@@ -980,6 +1103,7 @@ adminCoreRoutes.patch('/corrections/:id', async (c) => {
             metrics.regular_hours,
             metrics.overtime_hours,
             metrics.night_diff_hours,
+            metrics.overtime_night_diff_hours,
             metrics.late_minutes,
             metrics.undertime_minutes,
             metrics.status,
@@ -991,7 +1115,7 @@ adminCoreRoutes.patch('/corrections/:id', async (c) => {
           `UPDATE attendance_logs
            SET time_in = ?, break_out = ?, break_in = ?, time_out = ?,
                break_minutes = ?, regular_hours = ?, overtime_hours = ?,
-               night_diff_hours = ?, late_minutes = ?, undertime_minutes = ?,
+               night_diff_hours = ?, overtime_night_diff_hours = ?, late_minutes = ?, undertime_minutes = ?,
                status = ?, notes = ?
            WHERE id = ?`,
           [
@@ -1003,6 +1127,7 @@ adminCoreRoutes.patch('/corrections/:id', async (c) => {
             metrics.regular_hours,
             metrics.overtime_hours,
             metrics.night_diff_hours,
+            metrics.overtime_night_diff_hours,
             metrics.late_minutes,
             metrics.undertime_minutes,
             metrics.status,

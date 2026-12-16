@@ -26,7 +26,7 @@ interface UnifiedRequest {
   kind: RequestKind;
   typeLabel: string;
   employeeName: string;
-  department: string;
+  position: string;
   dateDetail: string;
   rangeStart: string;
   rangeEnd: string;
@@ -91,7 +91,7 @@ export function ApprovalsTab({ onDecision }: ApprovalsTabProps) {
       kind: 'correction',
       typeLabel: 'DTR Correction',
       employeeName: c.employee_name ?? 'Unknown',
-      department: c.department ?? '',
+      position: c.position ?? '',
       dateDetail: c.work_date,
       rangeStart: c.work_date,
       rangeEnd: c.work_date,
@@ -110,7 +110,7 @@ export function ApprovalsTab({ onDecision }: ApprovalsTabProps) {
       kind: 'leave',
       typeLabel: `Leave · ${l.leave_type}`,
       employeeName: l.employee_name ?? 'Unknown',
-      department: l.department ?? '',
+      position: l.position ?? '',
       dateDetail:
         l.start_date === l.end_date ? l.start_date : `${l.start_date} → ${l.end_date}`,
       rangeStart: l.start_date,
@@ -127,7 +127,7 @@ export function ApprovalsTab({ onDecision }: ApprovalsTabProps) {
       kind: 'overtime',
       typeLabel: 'Overtime',
       employeeName: o.employee_name ?? 'Unknown',
-      department: o.department ?? '',
+      position: o.position ?? '',
       dateDetail: o.work_date,
       rangeStart: o.work_date,
       rangeEnd: o.work_date,
@@ -159,7 +159,7 @@ export function ApprovalsTab({ onDecision }: ApprovalsTabProps) {
       if (!q) return true;
       return (
         row.employeeName.toLowerCase().includes(q) ||
-        row.department.toLowerCase().includes(q) ||
+        row.position.toLowerCase().includes(q) ||
         row.typeLabel.toLowerCase().includes(q) ||
         row.subDetail.toLowerCase().includes(q) ||
         row.reason.toLowerCase().includes(q) ||
@@ -305,7 +305,7 @@ export function ApprovalsTab({ onDecision }: ApprovalsTabProps) {
                 key={s.id}
                 type="button"
                 onClick={() => setStatusFilter(s.id)}
-                className={`rounded-md px-2.5 py-1 text-xs font-semibold transition ${
+                className={`min-h-[44px] sm:min-h-0 rounded-md px-3 py-2 sm:px-2.5 sm:py-1 text-xs font-semibold transition ${
                   statusFilter === s.id
                     ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
                     : 'text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]'
@@ -321,8 +321,88 @@ export function ApprovalsTab({ onDecision }: ApprovalsTabProps) {
         </div>
       </div>
 
-      {/* Unified Scrollable Approvals Table */}
-      <div className="hris-panel max-h-[64vh] overflow-auto">
+      {/* Mobile Stacked Approval Cards (avoids 489px table overflow on phones) */}
+      <div className="space-y-3 md:hidden">
+        {loading ? (
+          <div className="hris-panel px-4 py-8 text-center text-sm text-[var(--ink-muted)]">
+            Loading requests...
+          </div>
+        ) : filteredRows.length === 0 ? (
+          <div className="hris-panel px-4 py-10 text-center text-sm text-[var(--ink-muted)]">
+            No requests match your current filter.
+          </div>
+        ) : (
+          filteredRows.map((row) => (
+            <div key={row.uid} className="hris-panel space-y-2.5 p-4">
+              <div className="flex items-start justify-between gap-2">
+                <span
+                  className={`inline-flex rounded-md border px-2 py-0.5 text-xs font-semibold ${kindBadge(
+                    row.kind
+                  )}`}
+                >
+                  {row.typeLabel}
+                </span>
+                <span
+                  className={`inline-flex rounded-md border px-2 py-0.5 text-[11px] font-semibold uppercase ${statusBadge(
+                    row.status
+                  )}`}
+                >
+                  {row.status}
+                </span>
+              </div>
+              <div>
+                <p className="font-semibold text-[var(--ink)]">{row.employeeName}</p>
+                <p className="text-xs text-[var(--ink-muted)]">
+                  {row.position} · <span className="font-mono font-semibold text-[var(--ink-secondary)]">{row.dateDetail}</span>
+                </p>
+                {row.subDetail && (
+                  <p className="mt-0.5 text-xs text-[var(--ink-secondary)]">{row.subDetail}</p>
+                )}
+              </div>
+              {row.reason && (
+                <p className="text-xs text-[var(--ink-secondary)]">{row.reason}</p>
+              )}
+              {row.proofImage && (
+                <button
+                  type="button"
+                  onClick={() => setProofPreview(row)}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink)]"
+                >
+                  <img
+                    src={row.proofImage}
+                    alt={`Proof for ${row.employeeName}`}
+                    className="h-7 w-7 rounded object-cover"
+                  />
+                  <span>View proof</span>
+                </button>
+              )}
+              {row.status === 'pending' && (
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => decide(row, 'approved')}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[var(--ok-border)] bg-[var(--ok-soft)] px-3 text-xs font-semibold text-[var(--ok)]"
+                  >
+                    <Check className="h-4 w-4" aria-hidden="true" />
+                    Approve
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => decide(row, 'rejected')}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 text-xs font-semibold text-[var(--danger)]"
+                  >
+                    <X className="h-4 w-4" aria-hidden="true" />
+                    Reject
+                  </button>
+                </div>
+              )}
+            </div>
+          ))
+        )}
+      </div>
+
+      {/* Unified Scrollable Approvals Table (md+) */}
+      <div className="hris-panel hidden max-h-[64vh] overflow-auto md:block">
         <table className="w-full text-left text-sm">
           <thead className="sticky top-0 z-10 border-b border-[var(--border)] bg-[var(--surface-subtle)] text-xs font-semibold text-[var(--ink-muted)]">
             <tr>
@@ -361,7 +441,7 @@ export function ApprovalsTab({ onDecision }: ApprovalsTabProps) {
                   </td>
                   <td className="px-4 py-3.5 whitespace-nowrap">
                     <p className="font-semibold text-[var(--ink)]">{row.employeeName}</p>
-                    <p className="text-xs text-[var(--ink-muted)]">{row.department}</p>
+                    <p className="text-xs text-[var(--ink-muted)]">{row.position}</p>
                   </td>
                   <td className="px-4 py-3.5 whitespace-nowrap">
                     <p className="font-mono text-xs font-semibold text-[var(--ink)]">

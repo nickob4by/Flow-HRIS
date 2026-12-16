@@ -17,13 +17,18 @@ import { apiFetch } from '../../lib/api';
 import { formatPeso, toPhtDateString } from '../../lib/format';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { NotificationBanner } from '../NotificationBanner';
-import type { Branch, Department, Employee, EmploymentStatus, PayBasis } from '../../../server/types';
+import type { Branch, Employee, EmploymentStatus, PayBasis } from '../../../server/types';
+import {
+  DOLE_ANNUAL_FACTORS,
+  computeEemr,
+  computeEquivalentDailyRate,
+  resolveAnnualFactor,
+} from '../../../server/phPayroll';
 
 const EMPTY_FORM = {
   employee_code: '',
   full_name: '',
   branch_id: 0,
-  department: 'Operations',
   position: '',
   employment_status: 'Regular' as EmploymentStatus,
   hire_date: toPhtDateString(),
@@ -31,6 +36,7 @@ const EMPTY_FORM = {
   base_rate: '645',
   allowance_per_cutoff: '500',
   rest_days_per_week: 1,
+  annual_factor: '',
   shift_start: '09:00',
   shift_end: '18:00',
   sss_no: '',
@@ -52,11 +58,10 @@ const EMPTY_FORM = {
 export function EmployeesTab() {
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [branches, setBranches] = useState<Branch[]>([]);
-  const [configuredDepts, setConfiguredDepts] = useState<Department[]>([]);
   const [loading, setLoading] = useState(true);
   const [branchFilter, setBranchFilter] = useState<number | 'all'>('all');
   const [search, setSearch] = useState('');
-  const [deptFilter, setDeptFilter] = useState('');
+  const [positionFilter, setPositionFilter] = useState('');
   const [basisFilter, setBasisFilter] = useState<'' | PayBasis>('');
   const [modalOpen, setModalOpen] = useState(false);
   const [modalStep, setModalStep] = useState<0 | 1 | 2>(0);
@@ -86,43 +91,37 @@ export function EmployeesTab() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [modalOpen, saving]);
 
-  const departments = useMemo(() => {
-    const names = new Set<string>([
-      ...configuredDepts.map((d) => d.name),
-      ...employees.map((e) => e.department).filter(Boolean),
-    ]);
+  const positions = useMemo(() => {
+    const names = new Set<string>(employees.map((e) => e.position).filter(Boolean));
     return Array.from(names).sort();
-  }, [configuredDepts, employees]);
+  }, [employees]);
 
   const filteredEmployees = useMemo(() => {
     const q = search.trim().toLowerCase();
     return employees.filter((e) => {
       if (branchFilter !== 'all' && e.branch_id !== branchFilter) return false;
-      if (deptFilter && e.department !== deptFilter) return false;
+      if (positionFilter && e.position !== positionFilter) return false;
       if (basisFilter && e.pay_basis !== basisFilter) return false;
       if (!q) return true;
       return (
         e.full_name.toLowerCase().includes(q) ||
         e.employee_code.toLowerCase().includes(q) ||
         e.position.toLowerCase().includes(q) ||
-        e.department.toLowerCase().includes(q) ||
         (e.branch_name ?? '').toLowerCase().includes(q) ||
         e.sss_no.toLowerCase().includes(q) ||
         e.tin_no.toLowerCase().includes(q)
       );
     });
-  }, [employees, branchFilter, search, deptFilter, basisFilter]);
+  }, [employees, branchFilter, search, positionFilter, basisFilter]);
 
   const load = async () => {
     setLoading(true);
     try {
-      const [empRes, deptRes, branchRes] = await Promise.all([
+      const [empRes, branchRes] = await Promise.all([
         apiFetch<{ employees: Employee[] }>('/api/admin/employees', { auth: true }),
-        apiFetch<{ departments: Department[] }>('/api/admin/departments', { auth: true }),
         apiFetch<{ branches: Branch[] }>('/api/admin/branches', { auth: true }),
       ]);
       setEmployees(empRes.employees);
-      setConfiguredDepts(deptRes.departments);
       setBranches(branchRes.branches);
     } finally {
       setLoading(false);
@@ -150,7 +149,6 @@ export function EmployeesTab() {
       employee_code: emp.employee_code,
       full_name: emp.full_name,
       branch_id: emp.branch_id ?? branches[0]?.id ?? 0,
-      department: emp.department,
       position: emp.position,
       employment_status: emp.employment_status,
       hire_date: emp.hire_date,
@@ -158,6 +156,7 @@ export function EmployeesTab() {
       base_rate: String(emp.base_rate),
       allowance_per_cutoff: String(emp.allowance_per_cutoff),
       rest_days_per_week: emp.rest_days_per_week === 2 ? 2 : 1,
+      annual_factor: emp.annual_factor ? String(emp.annual_factor) : '',
       shift_start: emp.shift_start,
       shift_end: emp.shift_end,
       sss_no: emp.sss_no,
@@ -184,7 +183,6 @@ export function EmployeesTab() {
     if (step === 0) {
       if (!form.employee_code.trim()) return 'Employee Code is required.';
       if (!form.full_name.trim()) return 'Full Name is required.';
-      if (!form.department.trim()) return 'Department is required.';
       if (!form.position.trim()) return 'Position is required.';
     }
     if (step === 1) {
@@ -246,6 +244,7 @@ export function EmployeesTab() {
         ...form,
         base_rate: Number(form.base_rate),
         allowance_per_cutoff: Number(form.allowance_per_cutoff),
+        annual_factor: form.annual_factor ? Number(form.annual_factor) : null,
         vl_credits: Number(form.vl_credits),
         sl_credits: Number(form.sl_credits),
         sil_credits: Number(form.sil_credits),
@@ -407,15 +406,15 @@ export function EmployeesTab() {
           />
         </div>
         <select
-          value={deptFilter}
-          onChange={(e) => setDeptFilter(e.target.value)}
-          aria-label="Filter by department"
+          value={positionFilter}
+          onChange={(e) => setPositionFilter(e.target.value)}
+          aria-label="Filter by position"
           className="hris-input px-3 py-2 text-sm"
         >
-          <option value="">All Departments</option>
-          {departments.map((d) => (
-            <option key={d} value={d}>
-              {d}
+          <option value="">All Positions</option>
+          {positions.map((p) => (
+            <option key={p} value={p}>
+              {p}
             </option>
           ))}
         </select>
@@ -431,12 +430,98 @@ export function EmployeesTab() {
         </select>
       </div>
 
-      <div className="hris-panel overflow-x-auto">
+      {/* Mobile Card List (avoids 521px horizontal table overflow on phones) */}
+      <div className="space-y-3 md:hidden">
+        {loading ? (
+          <div className="hris-panel px-4 py-8 text-center text-sm text-[var(--ink-muted)]">
+            Loading employees...
+          </div>
+        ) : filteredEmployees.length === 0 ? (
+          <div className="hris-panel px-4 py-8 text-center text-sm text-[var(--ink-muted)]">
+            No employees match your search or filter.
+          </div>
+        ) : (
+          filteredEmployees.map((emp) => (
+            <div key={emp.id} className="hris-panel space-y-3 p-4">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="truncate font-semibold text-[var(--ink)]">{emp.full_name}</p>
+                  <p className="text-xs text-[var(--ink-muted)]">
+                    <span className="font-mono">{emp.employee_code}</span> · {emp.position}
+                  </p>
+                </div>
+                <div className="shrink-0 text-right">
+                  <p className="font-mono text-sm font-semibold text-[var(--ink)]">
+                    {formatPeso(emp.base_rate)}
+                    <span className="text-xs font-normal text-[var(--ink-muted)]">
+                      /{emp.pay_basis === 'daily' ? 'day' : 'mo'}
+                    </span>
+                  </p>
+                  <p className="text-[11px] text-[var(--ink-muted)]">
+                    {emp.rest_days_per_week === 2 ? '2d off/wk' : '1d off/wk'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-2.5 text-xs text-[var(--ink-secondary)]">
+                <span className="font-mono">
+                  VL {emp.vl_credits} · SL {emp.sl_credits} · SIL {emp.sil_credits}
+                </span>
+                <div className="flex flex-wrap gap-1">
+                  {[
+                    { active: Boolean(emp.has_sss), label: 'SSS' },
+                    { active: Boolean(emp.has_philhealth), label: 'PHIC' },
+                    { active: Boolean(emp.has_pagibig), label: 'Pag-IBIG' },
+                  ].map((b) => (
+                    <span
+                      key={b.label}
+                      className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                        b.active
+                          ? 'border-[var(--ok-border)] bg-[var(--ok-soft)] text-[var(--ok)]'
+                          : 'border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--ink-muted)] line-through opacity-60'
+                      }`}
+                    >
+                      {b.label}
+                    </span>
+                  ))}
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => openQuickPin(emp)}
+                  className="hris-btn-secondary inline-flex min-h-[44px] items-center justify-center gap-1.5 px-2.5 text-xs"
+                >
+                  <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                  PIN
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openEdit(emp)}
+                  className="hris-btn-secondary inline-flex min-h-[44px] items-center justify-center gap-1.5 px-2.5 text-xs"
+                >
+                  <Edit2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  Edit
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDelete(emp)}
+                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-[0.625rem] border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2.5 text-xs font-semibold text-[var(--danger)]"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  Delete
+                </button>
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+
+      <div className="hris-panel hidden overflow-x-auto md:block">
         <table className="w-full text-left text-sm">
           <thead className="border-b border-[var(--border)] bg-[var(--surface-subtle)] text-xs font-semibold text-[var(--ink-muted)]">
             <tr>
               <th className="px-4 py-3">Employee ({filteredEmployees.length})</th>
-              <th className="px-4 py-3">Dept / Position</th>
+              <th className="px-4 py-3">Position</th>
               <th className="px-4 py-3">Pay Rate</th>
               <th className="px-4 py-3">PH Statutory IDs</th>
               <th className="px-4 py-3">Leave Credits</th>
@@ -469,7 +554,9 @@ export function EmployeesTab() {
                   </td>
                   <td className="px-4 py-3.5">
                     <p className="font-medium text-[var(--ink-secondary)]">{emp.position}</p>
-                    <p className="text-xs text-[var(--ink-muted)]">{emp.department}</p>
+                    {emp.branch_name && (
+                      <p className="text-xs text-[var(--ink-muted)]">{emp.branch_name}</p>
+                    )}
                   </td>
                   <td className="px-4 py-3.5">
                     <p className="font-mono font-semibold text-[var(--ink)]">
@@ -697,35 +784,24 @@ export function EmployeesTab() {
                       </div>
                     )}
 
-                    <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
-                      <div>
-                        <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
-                          Department
-                        </label>
-                        <select
-                          required
-                          value={form.department}
-                          onChange={(e) => setForm({ ...form, department: e.target.value })}
-                          className="hris-input mt-1.5 w-full px-3 py-2 text-sm"
-                        >
-                          {departments.map((d) => (
-                            <option key={d} value={d}>
-                              {d}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
+                    <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
                       <div>
                         <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
                           Position <span className="text-[var(--danger)]">*</span>
                         </label>
                         <input
                           required
-                          placeholder="e.g. Bartender"
+                          list="employee-position-suggestions"
+                          placeholder="e.g. Cashier, Cook, Server"
                           value={form.position}
                           onChange={(e) => setForm({ ...form, position: e.target.value })}
                           className="hris-input mt-1.5 w-full px-3 py-2 text-sm"
                         />
+                        <datalist id="employee-position-suggestions">
+                          {positions.map((p) => (
+                            <option key={p} value={p} />
+                          ))}
+                        </datalist>
                       </div>
                       <div>
                         <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
@@ -884,6 +960,54 @@ export function EmployeesTab() {
                           );
                         })}
                       </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                        DOLE Annual Factor (EEMR / Daily Rate Conversion)
+                      </label>
+                      <select
+                        value={form.annual_factor}
+                        onChange={(e) => setForm({ ...form, annual_factor: e.target.value })}
+                        className="hris-input mt-1.5 w-full px-3 py-2 text-sm"
+                      >
+                        <option value="">
+                          Auto (uses {form.rest_days_per_week === 2 ? '22' : '26'} days/mo)
+                        </option>
+                        {DOLE_ANNUAL_FACTORS.map((f) => (
+                          <option key={f.factor} value={String(f.factor)}>
+                            {f.label}
+                          </option>
+                        ))}
+                      </select>
+                      {(() => {
+                        const rate = Number(form.base_rate);
+                        const factor = resolveAnnualFactor(
+                          form.annual_factor ? Number(form.annual_factor) : null
+                        );
+                        if (!Number.isFinite(rate) || rate <= 0) return null;
+                        const defaultDays = form.rest_days_per_week === 2 ? 22 : 26;
+                        const adr =
+                          form.pay_basis === 'daily'
+                            ? rate
+                            : factor
+                              ? computeEquivalentDailyRate(rate, factor)
+                              : rate / defaultDays;
+                        const eemr =
+                          form.pay_basis === 'monthly'
+                            ? rate
+                            : factor
+                              ? computeEemr(rate, factor)
+                              : rate * defaultDays;
+                        const hr = adr / 8;
+                        return (
+                          <p className="mt-1.5 text-xs text-[var(--ink-muted)]">
+                            ADR: <span className="font-mono font-semibold text-[var(--ink)]">{formatPeso(adr)}</span>
+                            {' · '}Hourly: <span className="font-mono font-semibold text-[var(--ink)]">{formatPeso(hr)}</span>
+                            {' · '}EEMR: <span className="font-mono font-semibold text-[var(--ink)]">{formatPeso(eemr)}</span>
+                          </p>
+                        );
+                      })()}
                     </div>
 
                     <div className="max-w-xs">

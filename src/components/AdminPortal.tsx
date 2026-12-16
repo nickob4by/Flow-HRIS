@@ -11,8 +11,10 @@ import {
   Clock,
   LayoutDashboard,
   Lock,
+  Menu,
   Settings,
   Users,
+  X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatDurationMinutes, formatPeso, formatTimePht } from '../lib/format';
@@ -42,7 +44,8 @@ interface RosterEntry {
   employee_id: number;
   employee_code: string;
   employee_name: string;
-  department: string;
+  department?: string;
+  position?: string;
   shift_label: string;
   is_rest_day: boolean;
   leave_type: string | null;
@@ -64,7 +67,8 @@ interface DashboardException {
   kind: 'open_prev' | 'undertime' | 'late' | 'unapproved_ot' | 'auto_break';
   employee_id: number;
   employee_name: string;
-  department: string;
+  department?: string;
+  position?: string;
   work_date: string;
   detail: string;
 }
@@ -118,6 +122,7 @@ interface AdminPortalProps {
 export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
   const [tab, setTab] = useState<AdminTab>('dashboard');
   const [tabDir, setTabDir] = useState<'down' | 'up'>('down');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [dash, setDash] = useState<DashboardData | null>(null);
   const [overviewBranchId, setOverviewBranchId] = useState<number | 'all'>('all');
   const [payrollBranchTarget, setPayrollBranchTarget] = useState<number | null>(null);
@@ -322,49 +327,119 @@ export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
 
       {/* Main Content */}
       <div className="flex flex-1 flex-col min-w-0">
-        {/* Sticky Mobile Top Bar + Nav Strip */}
+        {/* Sticky Mobile Top Bar + Slide-Over Navigation Drawer */}
         <div className="no-print sticky top-0 z-30 md:hidden">
-          <header className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--surface)]/95 px-4 py-3 backdrop-blur-md">
-            <div className="flex items-center gap-2">
-              <span className="h-2 w-2 rounded-full bg-[var(--accent)]" aria-hidden="true" />
-              <span className="text-sm font-bold text-[var(--ink)]">FLOW HRIS</span>
+          <header className="flex items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--surface)]/95 px-3 py-2 backdrop-blur-md">
+            <div className="flex min-w-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(true)}
+                aria-label="Open navigation menu"
+                aria-expanded={mobileMenuOpen}
+                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--ink)] transition hover:bg-[var(--surface-hover)]"
+              >
+                <Menu className="h-5 w-5" aria-hidden="true" />
+              </button>
+              <div className="min-w-0">
+                <p className="truncate text-sm font-bold text-[var(--ink)]">
+                  {navItems.find((n) => n.id === tab)?.label ?? 'FLOW HRIS'}
+                </p>
+                <p className="truncate text-[11px] text-[var(--ink-muted)]">FLOW HRIS</p>
+              </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-1.5">
               <ThemeToggle compact />
               <button
                 type="button"
                 onClick={onLockToKiosk}
-                className="hris-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+                className="hris-btn-primary inline-flex min-h-[44px] items-center gap-1.5 px-3 py-2 text-xs"
               >
                 <Lock className="h-3.5 w-3.5" aria-hidden="true" />
                 Kiosk
               </button>
             </div>
           </header>
-
-          {/* Mobile Nav Strip */}
-          <div className="flex gap-1 overflow-x-auto border-b border-[var(--border)] bg-[var(--sidebar)]/95 px-4 py-2 backdrop-blur-md">
-            {navItems.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => switchTab(item.id)}
-                className={`flex-none inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold ${
-                  tab === item.id
-                    ? 'bg-[var(--surface)] text-[var(--ink)] ring-1 ring-[var(--border)]'
-                    : 'text-[var(--ink-muted)]'
-                }`}
-              >
-                {item.label}
-                {item.badge !== undefined && item.badge > 0 && (
-                  <span className="rounded-full bg-[var(--accent)] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[var(--accent-ink)]">
-                    {item.badge}
-                  </span>
-                )}
-              </button>
-            ))}
-          </div>
         </div>
+
+        {/* Mobile Slide-Over Navigation Drawer */}
+        {mobileMenuOpen && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Admin Navigation"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setMobileMenuOpen(false);
+            }}
+            className="no-print fixed inset-0 z-50 flex bg-black/60 backdrop-blur-xs md:hidden"
+          >
+            <div className="flex h-full w-72 max-w-[85vw] flex-col border-r border-[var(--border)] bg-[var(--sidebar)] shadow-2xl">
+              <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-3">
+                <div className="flex items-center gap-2">
+                  <span className="h-2.5 w-2.5 rounded-full bg-[var(--accent)]" aria-hidden="true" />
+                  <span className="text-sm font-bold text-[var(--ink)]">FLOW HRIS</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(false)}
+                  aria-label="Close navigation menu"
+                  className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]"
+                >
+                  <X className="h-5 w-5" aria-hidden="true" />
+                </button>
+              </div>
+              <nav className="flex-1 space-y-1 overflow-y-auto p-3" aria-label="Admin sections">
+                {navItems.map((item) => {
+                  const Icon = item.icon;
+                  const active = tab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        switchTab(item.id);
+                        setMobileMenuOpen(false);
+                      }}
+                      className={`flex min-h-[44px] w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-sm font-semibold transition ${
+                        active
+                          ? 'bg-[var(--surface)] text-[var(--ink)] ring-1 ring-[var(--border)]'
+                          : 'text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-3">
+                        <Icon
+                          className={`h-4 w-4 ${active ? 'text-[var(--accent)]' : ''}`}
+                          aria-hidden="true"
+                        />
+                        {item.label}
+                      </span>
+                      {item.badge !== undefined && item.badge > 0 && (
+                        <span className="rounded-full bg-[var(--accent)] px-2 py-0.5 font-mono text-xs font-bold text-[var(--accent-ink)]">
+                          {item.badge}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </nav>
+              <div className="border-t border-[var(--border)] p-4 space-y-2.5">
+                <p className="truncate text-xs text-[var(--ink-muted)]">
+                  Signed in as <span className="font-semibold text-[var(--ink)]">{adminName}</span>
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onLockToKiosk();
+                  }}
+                  className="hris-btn-primary flex min-h-[44px] w-full items-center justify-center gap-2 py-2.5 text-xs"
+                >
+                  <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                  Lock to Kiosk
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         <main className="mx-auto flex-1 p-5 sm:p-8 max-w-7xl w-full">
           <div key={tab} className={tabDir === 'down' ? 'tab-enter-down' : 'tab-enter-up'}>
@@ -377,7 +452,8 @@ export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
                     Operations Overview
                   </h1>
                   <p className="mt-0.5 text-sm text-[var(--ink-muted)]">
-                    Live attendance ledger &amp; exceptions for {dash?.today ?? 'today'} (PHT)
+                    Live attendance ledger &amp; exceptions for{' '}
+                    <span className="whitespace-nowrap font-mono">{dash?.today ?? 'today'} (PHT)</span>
                   </p>
                 </div>
 
@@ -547,8 +623,8 @@ export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
               {/* Branch Payroll & Staff Status Grid (shown on All Branches) */}
               {overviewBranchId === 'all' && (dash?.branchSummaries?.length ?? 0) > 0 && (
                 <div className="space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+                  <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+                    <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--ink-muted)] whitespace-nowrap">
                       Branch Payroll Status
                     </h2>
                     <span className="text-xs text-[var(--ink-muted)]">
@@ -659,7 +735,7 @@ export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
                           key={f.id}
                           type="button"
                           onClick={() => setRosterFilter(f.id)}
-                          className={`rounded-md px-2.5 py-1 text-xs font-semibold transition ${
+                          className={`min-h-[44px] sm:min-h-0 rounded-md px-3 py-2 sm:px-2.5 sm:py-1 text-xs font-semibold transition ${
                             rosterFilter === f.id
                               ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
                               : 'text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]'
@@ -695,7 +771,7 @@ export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
                                   {r.employee_name}
                                 </p>
                                 <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
-                                  <span className="text-[var(--ink-muted)]">{r.department}</span>
+                                  <span className="text-[var(--ink-muted)]">{r.position || r.department}</span>
                                   {r.late_minutes > 0 && (
                                     <span className="font-semibold text-[var(--warn)]">
                                       Late {formatDurationMinutes(r.late_minutes)}
@@ -770,7 +846,7 @@ export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
                     <button
                       type="button"
                       onClick={() => setTab('dtr')}
-                      className="text-xs font-semibold text-[var(--accent)] hover:underline"
+                      className="inline-flex min-h-[44px] sm:min-h-0 items-center px-2 text-xs font-semibold text-[var(--accent)] hover:underline"
                     >
                       Review DTR →
                     </button>
@@ -808,7 +884,7 @@ export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
                                 {ex.detail}
                               </p>
                               <p className="mt-0.5 font-mono text-xs text-[var(--ink-muted)]">
-                                {ex.work_date} · {ex.department}
+                                {ex.work_date} · {ex.position || ex.department}
                               </p>
                             </div>
                             <span

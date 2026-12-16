@@ -2,7 +2,16 @@ export type PayFrequency = 'semi-monthly' | 'weekly' | 'monthly';
 export type PayBasis = 'daily' | 'monthly';
 export type EmploymentStatus = 'Regular' | 'Probationary' | 'Contractual' | 'Part-Time';
 export type PunchAction = 'time_in' | 'break_out' | 'break_in' | 'time_out';
-export type LeaveType = 'VL' | 'SL' | 'SIL' | 'Emergency' | 'Unpaid';
+export type LeaveType =
+  | 'VL'
+  | 'SL'
+  | 'SIL'
+  | 'Solo Parent'
+  | 'Paternity'
+  | 'Emergency'
+  | 'Unpaid';
+export type EarlyOutStatus = 'unreviewed' | 'approved' | 'unapproved';
+export type UndertimeLeaveType = 'VL' | 'SL' | 'SIL';
 export type RequestStatus = 'pending' | 'approved' | 'rejected';
 export type HolidayType = 'regular' | 'special';
 
@@ -50,7 +59,7 @@ export interface Employee {
   branch_id?: number | null;
   branch_name?: string;
   business_name?: string;
-  department: string;
+  department?: string;
   position: string;
   employment_status: EmploymentStatus;
   hire_date: string;
@@ -58,6 +67,7 @@ export interface Employee {
   base_rate: number;
   allowance_per_cutoff: number;
   rest_days_per_week?: number; // 1 (26 workdays/mo) or 2 (22 workdays/mo)
+  annual_factor?: number | null; // DOLE BWC factor: 365, 395, 313, 305, 261, 253
   shift_start: string; // HH:MM
   shift_end: string; // HH:MM
   sss_no: string;
@@ -83,6 +93,7 @@ export interface AttendanceLog {
   employee_name?: string;
   employee_code?: string;
   department?: string;
+  position?: string;
   branch_id?: number | null;
   branch_name?: string;
   punch_branch_id?: number | null;
@@ -100,8 +111,13 @@ export interface AttendanceLog {
   regular_hours: number;
   overtime_hours: number;
   night_diff_hours: number;
+  overtime_night_diff_hours?: number;
   late_minutes: number;
   undertime_minutes: number;
+  early_out_status?: EarlyOutStatus;
+  undertime_leave_type?: UndertimeLeaveType | null;
+  undertime_leave_hours?: number;
+  hr_discipline_note?: string;
   status: string;
   notes: string;
 }
@@ -111,6 +127,7 @@ export interface LeaveRequest {
   employee_id: number;
   employee_name?: string;
   department?: string;
+  position?: string;
   leave_type: LeaveType;
   start_date: string;
   end_date: string;
@@ -125,6 +142,7 @@ export interface OvertimeRequest {
   employee_id: number;
   employee_name?: string;
   department?: string;
+  position?: string;
   work_date: string;
   hours: number;
   reason: string;
@@ -139,6 +157,7 @@ export interface TimeCorrectionRequest {
   employee_id: number;
   employee_name?: string;
   department?: string;
+  position?: string;
   work_date: string;
   field: CorrectionField;
   requested_time: string; // HH:MM (empty if clear_time_out)

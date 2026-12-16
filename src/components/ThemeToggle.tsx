@@ -26,7 +26,9 @@ export function ThemeToggle({ compact = false }: { compact?: boolean }) {
       type="button"
       onClick={() => setDark((d) => !d)}
       aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'}
-      className="hris-btn-secondary inline-flex items-center justify-center gap-2 px-3 py-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+      className={`hris-btn-secondary inline-flex items-center justify-center gap-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+        compact ? 'min-w-[44px] px-2.5 py-2' : 'px-3 py-2'
+      }`}
     >
       {dark ? (
         <>

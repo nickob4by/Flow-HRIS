@@ -26,6 +26,7 @@ import {
   LogOut,
   MapPin,
   Plus,
+  Receipt,
   Search,
   ShieldCheck,
   Trash2,
@@ -35,6 +36,7 @@ import {
 import { apiFetch } from '../lib/api';
 import { formatDurationMinutes, formatTimePht, toPhtDateString } from '../lib/format';
 import { compressProofImage } from '../lib/imageProof';
+import { KioskPayslipsTab } from './KioskPayslipsTab';
 import { NotificationBanner } from './NotificationBanner';
 import { PunchCameraModal } from './PunchCameraModal';
 import { ThemeToggle } from './ThemeToggle';
@@ -244,15 +246,15 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
   // Verified session state
   const [session, setSession] = useState<VerifiedSession | null>(null);
   const [sessionTab, setSessionTab] = useState<
-    'punch' | 'schedule' | 'dtr' | 'requests' | 'status' | 'pin'
+    'punch' | 'schedule' | 'dtr' | 'payslips' | 'requests' | 'status' | 'pin'
   >('punch');
   const [sessionTabDir, setSessionTabDir] = useState<'forward' | 'backward'>('forward');
-  const kioskTabOrder = ['punch', 'schedule', 'dtr', 'requests', 'status', 'pin'] as const;
+  const kioskTabOrder = ['punch', 'schedule', 'dtr', 'payslips', 'requests', 'status', 'pin'] as const;
   const kioskTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const [kioskPill, setKioskPill] = useState<{ left: number; width: number } | null>(null);
 
   const switchSessionTab = (
-    next: 'punch' | 'schedule' | 'dtr' | 'requests' | 'status' | 'pin'
+    next: 'punch' | 'schedule' | 'dtr' | 'payslips' | 'requests' | 'status' | 'pin'
   ) => {
     if (next === sessionTab) return;
     const prevIdx = kioskTabOrder.indexOf(sessionTab);
@@ -570,7 +572,7 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
           (e) =>
             e.full_name.toLowerCase().includes(q) ||
             e.employee_code.toLowerCase().includes(q) ||
-            e.department.toLowerCase().includes(q) ||
+            e.position.toLowerCase().includes(q) ||
             (e.branch_name ?? '').toLowerCase().includes(q)
         );
     return list.slice(0, 8);
@@ -1290,6 +1292,7 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
     if (type === 'VL') return Math.floor(session.employee.vl_credits);
     if (type === 'SL') return Math.floor(session.employee.sl_credits);
     if (type === 'SIL') return Math.floor(session.employee.sil_credits);
+    if (type === 'Solo Parent' || type === 'Paternity') return 7;
     return 30;
   };
 
@@ -1489,11 +1492,14 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
             aria-label="Live Philippine Standard Time clock"
             className={`w-full rounded-xl border transition-[background-color,border-color] duration-300 ease-out ${
               isEngaged
-                ? 'border-[var(--border)] bg-[var(--surface)] p-6 text-left'
+                ? 'border-[var(--border)] bg-[var(--surface)] p-3.5 sm:p-5 lg:p-6 text-left'
                 : 'border-transparent bg-transparent py-4 text-center'
             }`}
           >
-            <div ref={clockFaceRef} className="inline-block will-change-transform">
+            <div
+              ref={clockFaceRef}
+              className={`${isEngaged ? 'hidden lg:inline-block' : 'inline-block'} will-change-transform`}
+            >
               <div
                 className={`flex items-baseline gap-3 sm:gap-4 ${
                   isEngaged ? 'justify-start' : 'justify-center'
@@ -1614,7 +1620,7 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                         setDropdownOpen(false);
                       }
                     }}
-                    placeholder="Search your name or employee code..."
+                    placeholder="Search name or code..."
                     className="hris-input w-full rounded-2xl py-4 pl-12 pr-10 text-base shadow-sm"
                   />
                   {search && (
@@ -1664,7 +1670,7 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                               {emp.full_name}
                             </p>
                             <p className="truncate text-xs text-[var(--ink-muted)]">
-                              {emp.department} · {emp.employee_code}
+                              {emp.position} · {emp.employee_code}
                               {emp.branch_name && searchAllBranches ? ` · ${emp.branch_name}` : ''} · Shift {emp.shift_start}–
                               {emp.shift_end}
                             </p>
@@ -1684,13 +1690,13 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
 
                 <div className="mt-3 flex flex-col items-center gap-1.5 text-center">
                   <p className="text-xs text-[var(--ink-muted)]">
-                    Select your name to clock in, check your DTR, or file a request
+                    Select your name to clock in, check your DTR, view payslips, or file a request
                   </p>
                   {branches.length > 1 && (
                     <button
                       type="button"
                       onClick={() => setSearchAllBranches((v) => !v)}
-                      className="text-xs font-semibold text-[var(--accent)] hover:underline"
+                      className="inline-flex min-h-[44px] sm:min-h-0 items-center text-xs font-semibold text-[var(--accent)] hover:underline"
                     >
                       {searchAllBranches
                         ? `Showing all branches · Back to ${selectedBranch?.name ?? 'branch'}`
@@ -1701,16 +1707,44 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
               </div>
             )}
 
-            {/* Side-Docked Employee Identity & Switch Button when engaged */}
+            {/* Compact Mobile Identity Bar (<lg) when engaged */}
             {isEngaged && activeEmployee && (
-              <div className="kiosk-fade-up mt-6 space-y-4 border-t border-[var(--border)] pt-5">
+              <div className="kiosk-fade-up flex items-center justify-between gap-3 lg:hidden">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <p className="truncate text-sm font-bold text-[var(--ink)]">
+                      {activeEmployee.full_name}
+                    </p>
+                    <span className="shrink-0 font-mono text-xs font-bold text-[var(--accent)] tabular-nums">
+                      {clockMain} {clockMeridiem}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 truncate text-xs text-[var(--ink-muted)]">
+                    {activeEmployee.position} · Shift {activeEmployee.shift_start}–{activeEmployee.shift_end}
+                    {selectedBranch ? ` · ${selectedBranch.name}` : ''}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={resetKiosk}
+                  className="hris-btn-secondary inline-flex shrink-0 items-center gap-1.5 px-3 py-2 text-xs"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                  Switch
+                </button>
+              </div>
+            )}
+
+            {/* Side-Docked Employee Identity & Switch Button when engaged (lg+) */}
+            {isEngaged && activeEmployee && (
+              <div className="kiosk-fade-up mt-6 hidden space-y-4 border-t border-[var(--border)] pt-5 lg:block">
                 <div>
                   <p className="text-xs font-medium text-[var(--ink-muted)]">Active Employee</p>
                   <p className="mt-0.5 text-base font-bold text-[var(--ink)]">
                     {activeEmployee.full_name}
                   </p>
                   <p className="text-xs text-[var(--ink-muted)]">
-                    {activeEmployee.department} · {activeEmployee.employee_code}
+                    {activeEmployee.position} · {activeEmployee.employee_code}
                   </p>
                   <p className="mt-1 inline-flex items-center gap-1.5 text-xs text-[var(--ink-secondary)] tabular-nums">
                     <Clock className="h-3.5 w-3.5 text-[var(--ink-muted)]" aria-hidden="true" />
@@ -1846,8 +1880,64 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
               {/* PHASE B: Verified Employee Workspace */}
               {session && (
                 <div className="kiosk-fade-up">
-                  {/* Workspace Sub-Navigation (Single-Row with Pinned Done Action) */}
-                  <div className="flex items-center justify-between gap-3 border-b border-[var(--border)] bg-[var(--surface-subtle)] px-4 py-2.5">
+                  {/* Mobile Tab Grid (<lg) — Time In/Out full-width primary + 3×2 secondary grid */}
+                  <div className="border-b border-[var(--border)] bg-[var(--surface-subtle)] p-2.5 lg:hidden">
+                    <div
+                      role="tablist"
+                      aria-label="Employee kiosk sections"
+                      className="grid grid-cols-3 gap-1.5"
+                    >
+                      {[
+                        { id: 'punch' as const, label: 'Time In/Out', icon: LogIn, fullWidth: true },
+                        { id: 'schedule' as const, label: 'Schedule', icon: CalendarDays },
+                        { id: 'dtr' as const, label: 'My DTR', icon: CalendarClock },
+                        { id: 'payslips' as const, label: 'Payslips', icon: Receipt },
+                        { id: 'requests' as const, label: 'Leave', icon: CalendarPlus },
+                        {
+                          id: 'status' as const,
+                          label: 'Requests',
+                          icon: ClipboardList,
+                          badge: myReqCounts.pending,
+                        },
+                        { id: 'pin' as const, label: 'PIN', icon: KeyRound },
+                      ].map((t) => {
+                        const Icon = t.icon;
+                        const active = sessionTab === t.id;
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={active}
+                            onClick={() => switchSessionTab(t.id)}
+                            className={`relative flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-semibold transition ${
+                              'fullWidth' in t && t.fullWidth ? 'col-span-3' : ''
+                            } ${
+                              active
+                                ? 'bg-[var(--surface)] text-[var(--ink)] shadow-xs ring-1 ring-[var(--border)]'
+                                : 'text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]'
+                            }`}
+                          >
+                            <Icon
+                              className={`h-3.5 w-3.5 shrink-0 ${
+                                active ? 'text-[var(--accent)]' : 'text-[var(--ink-muted)]'
+                              }`}
+                              aria-hidden="true"
+                            />
+                            <span className="truncate">{t.label}</span>
+                            {'badge' in t && (t.badge ?? 0) > 0 && (
+                              <span className="rounded-full bg-[var(--accent)] px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-[var(--accent-ink)]">
+                                {t.badge}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Desktop Workspace Sub-Navigation (Single-Row with Pinned Done Action, lg+) */}
+                  <div className="hidden items-center justify-between gap-3 border-b border-[var(--border)] bg-[var(--surface-subtle)] px-4 py-2.5 lg:flex">
                     <div className="min-w-0 flex-1 overflow-x-auto">
                       <div
                         role="tablist"
@@ -1868,6 +1958,7 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                           { id: 'punch' as const, label: 'Time In/Out', icon: LogIn },
                           { id: 'schedule' as const, label: 'Schedule', icon: CalendarDays },
                           { id: 'dtr' as const, label: 'My DTR', icon: CalendarClock },
+                          { id: 'payslips' as const, label: 'Payslips', icon: Receipt },
                           { id: 'requests' as const, label: 'Leave', icon: CalendarPlus },
                           {
                             id: 'status' as const,
@@ -1928,7 +2019,7 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                   {sessionTab === 'punch' && (
                     <div
                       key="tab-punch"
-                      className={`space-y-5 p-6 ${
+                      className={`space-y-5 p-4 sm:p-6 ${
                         sessionTabDir === 'forward' ? 'tab-enter-right' : 'tab-enter-left'
                       }`}
                     >
@@ -2186,7 +2277,7 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                   {sessionTab === 'schedule' && (
                     <div
                       key="tab-schedule"
-                      className={`space-y-4 p-6 ${
+                      className={`space-y-4 p-4 sm:p-6 ${
                         sessionTabDir === 'forward' ? 'tab-enter-right' : 'tab-enter-left'
                       }`}
                     >
@@ -2635,11 +2726,20 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                     </div>
                   )}
 
+                  {/* TAB: MY PAYSLIPS */}
+                  {sessionTab === 'payslips' && (
+                    <KioskPayslipsTab
+                      employeeId={session.employee.id}
+                      pin={session.pin}
+                      tabDir={sessionTabDir}
+                    />
+                  )}
+
                   {/* TAB 3: LEAVE REQUESTS */}
                   {sessionTab === 'requests' && (
                     <div
                       key="tab-requests"
-                      className={`space-y-4 p-6 ${
+                      className={`space-y-4 p-4 sm:p-6 ${
                         sessionTabDir === 'forward' ? 'tab-enter-right' : 'tab-enter-left'
                       }`}
                     >
@@ -2693,6 +2793,8 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                               <option value="VL">Vacation Leave (VL)</option>
                               <option value="SL">Sick Leave (SL)</option>
                               <option value="SIL">Service Incentive Leave (SIL)</option>
+                              <option value="Solo Parent">Solo Parent Leave (R.A. 8972 · up to 7d)</option>
+                              <option value="Paternity">Paternity Leave (R.A. 8187 · up to 7d)</option>
                               <option value="Emergency">Emergency Leave</option>
                               <option value="Unpaid">Unpaid Leave</option>
                             </select>
@@ -2750,7 +2852,7 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                           <button
                             type="submit"
                             disabled={reqSubmitting}
-                            className="hris-btn-primary px-5 py-2 text-sm"
+                            className="hris-btn-primary w-full px-5 py-2.5 text-sm sm:w-auto sm:py-2"
                           >
                             {reqSubmitting ? 'Submitting...' : 'Submit for HR Approval'}
                           </button>
@@ -2763,11 +2865,11 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                   {sessionTab === 'status' && (
                     <div
                       key="tab-status"
-                      className={`space-y-4 p-6 ${
+                      className={`space-y-4 p-4 sm:p-6 ${
                         sessionTabDir === 'forward' ? 'tab-enter-right' : 'tab-enter-left'
                       }`}
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                         <div>
                           <h2 className="text-base font-bold text-[var(--ink)]">My Requests</h2>
                           <p className="text-xs text-[var(--ink-muted)]">
@@ -2783,7 +2885,7 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                             )
                           }
                           aria-label="Filter requests by type"
-                          className="hris-input px-3 py-1.5 text-xs"
+                          className="hris-input w-full px-3 py-1.5 text-xs sm:w-auto"
                         >
                           <option value="all">All Types</option>
                           <option value="leave">Leave</option>
@@ -2792,8 +2894,8 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                         </select>
                       </div>
 
-                      {/* Status Filter Pills */}
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      {/* Status Filter Pills (balanced 2×2 grid on mobile, inline flex on sm+) */}
+                      <div className="grid grid-cols-2 gap-1.5 sm:flex sm:flex-wrap sm:items-center">
                         {(
                           [
                             { id: 'all', label: 'All', count: myReqCounts.all },
@@ -2808,7 +2910,7 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                               key={pill.id}
                               type="button"
                               onClick={() => setMyReqStatusFilter(pill.id)}
-                              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
+                              className={`inline-flex min-h-[44px] sm:min-h-0 items-center justify-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
                                 active
                                   ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
                                   : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]'
@@ -2891,68 +2993,88 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                             return (
                               <div
                                 key={item.key}
-                                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
+                                className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between"
                               >
-                                <div className="min-w-0 flex-1 space-y-1">
-                                  <div className="flex flex-wrap items-center gap-2">
+                                <div className="min-w-0 flex-1 space-y-2">
+                                  {/* Row 1: Type badge + Status badge (mobile puts status cleanly on right) */}
+                                  <div className="flex items-center justify-between gap-2 sm:justify-start">
                                     <span
-                                      className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${kindBadge}`}
+                                      className={`inline-flex whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-semibold ${kindBadge}`}
                                     >
                                       {item.title}
                                     </span>
-                                    <span className="font-mono text-xs font-semibold text-[var(--ink)]">
+                                    <span
+                                      className={`inline-flex rounded-md border px-2.5 py-0.5 text-xs font-semibold capitalize sm:hidden ${statusBadge}`}
+                                    >
+                                      {item.status}
+                                    </span>
+                                    <div className="hidden items-center gap-1.5 sm:flex">
+                                      <span className="whitespace-nowrap font-mono text-xs font-semibold text-[var(--ink)]">
+                                        {item.dateLabel}
+                                      </span>
+                                      <span className="font-mono text-xs text-[var(--ink-muted)]">
+                                        · {item.detail}
+                                      </span>
+                                    </div>
+                                  </div>
+
+                                  {/* Mobile Date + Detail line (never crushed or mid-date wrapped) */}
+                                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs sm:hidden">
+                                    <span className="whitespace-nowrap font-mono font-semibold text-[var(--ink)]">
                                       {item.dateLabel}
                                     </span>
-                                    <span className="font-mono text-xs text-[var(--ink-muted)]">
+                                    <span className="font-mono text-[var(--ink-muted)]">
                                       · {item.detail}
                                     </span>
                                   </div>
+
                                   {item.reason && (
-                                    <p className="text-xs text-[var(--ink-secondary)]">
+                                    <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
                                       {item.reason}
                                     </p>
                                   )}
+
                                   {item.proofImage && (
                                     <button
                                       type="button"
                                       onClick={() => setPreviewProofUrl(item.proofImage!)}
-                                      className="mt-1 inline-flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] p-1 pr-2.5 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:border-[var(--accent)]/40 hover:text-[var(--ink)]"
+                                      className="inline-flex min-h-[44px] sm:min-h-0 items-center gap-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] p-1.5 pr-3 text-xs font-medium text-[var(--ink-secondary)] transition hover:border-[var(--accent)]/40 hover:text-[var(--ink)]"
                                     >
                                       <img
                                         src={item.proofImage}
                                         alt="Attached proof"
-                                        className="h-7 w-7 rounded object-cover"
+                                        className="h-8 w-8 shrink-0 rounded object-cover"
                                       />
-                                      <span>View proof photo</span>
+                                      <span className="whitespace-nowrap">View proof photo</span>
                                     </button>
                                   )}
                                 </div>
 
                                 <div className="flex shrink-0 items-center gap-2">
                                   <span
-                                    className={`inline-flex rounded-md border px-2.5 py-1 text-xs font-semibold capitalize ${statusBadge}`}
+                                    className={`hidden rounded-md border px-2.5 py-1 text-xs font-semibold capitalize sm:inline-flex ${statusBadge}`}
                                   >
                                     {item.status}
                                   </span>
                                   {item.status === 'pending' && (
-                                    <>
+                                    <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:items-center">
                                       <button
                                         type="button"
                                         onClick={() => openEditMyRequest(item.kind, item.id)}
-                                        className="hris-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs"
+                                        className="hris-btn-secondary inline-flex min-h-[44px] sm:min-h-0 items-center justify-center gap-1.5 px-3 py-1.5 text-xs"
                                       >
-                                        <Edit3 className="h-3 w-3" aria-hidden="true" />
+                                        <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                                         Edit
                                       </button>
                                       <button
                                         type="button"
                                         disabled={isCancelling}
                                         onClick={() => handleCancelMyRequest(item.kind, item.id)}
-                                        className="rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2.5 py-1 text-xs font-semibold text-[var(--danger)] transition hover:brightness-95 disabled:opacity-50"
+                                        className="inline-flex min-h-[44px] sm:min-h-0 items-center justify-center rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--danger)] transition hover:brightness-95 disabled:opacity-50"
                                       >
                                         {isCancelling ? 'Cancelling...' : 'Cancel'}
                                       </button>
-                                    </>
+                                    </div>
                                   )}
                                 </div>
                               </div>
@@ -2967,7 +3089,7 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                   {sessionTab === 'pin' && (
                     <div
                       key="tab-pin"
-                      className={`space-y-4 p-6 ${
+                      className={`space-y-4 p-4 sm:p-6 ${
                         sessionTabDir === 'forward' ? 'tab-enter-right' : 'tab-enter-left'
                       }`}
                     >
@@ -3195,6 +3317,8 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                         <option value="VL">Vacation Leave (VL)</option>
                         <option value="SL">Sick Leave (SL)</option>
                         <option value="SIL">Service Incentive Leave (SIL)</option>
+                        <option value="Solo Parent">Solo Parent Leave (R.A. 8972 · up to 7d)</option>
+                        <option value="Paternity">Paternity Leave (R.A. 8187 · up to 7d)</option>
                         <option value="Emergency">Emergency Leave</option>
                         <option value="Unpaid">Unpaid Leave</option>
                       </select>

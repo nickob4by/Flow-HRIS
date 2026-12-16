@@ -102,6 +102,59 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
   const [shiftPhotoLog, setShiftPhotoLog] = useState<AttendanceLog | null>(null);
   const [shiftPhotoUrls, setShiftPhotoUrls] = useState<Record<string, string>>({});
   const [shiftPhotosLoading, setShiftPhotosLoading] = useState(false);
+  const [undertimeLog, setUndertimeLog] = useState<AttendanceLog | null>(null);
+  const [utStatus, setUtStatus] = useState<'unreviewed' | 'approved' | 'unapproved'>('unreviewed');
+  const [utLeaveType, setUtLeaveType] = useState<'VL' | 'SL' | 'SIL' | ''>('');
+  const [utNote, setUtNote] = useState('');
+  const [utSaving, setUtSaving] = useState(false);
+  const [utError, setUtError] = useState('');
+
+  const openUndertimeReview = (log: AttendanceLog) => {
+    setUndertimeLog(log);
+    setUtStatus(log.early_out_status ?? 'unreviewed');
+    setUtLeaveType((log.undertime_leave_type as 'VL' | 'SL' | 'SIL' | null) ?? '');
+    setUtNote(log.hr_discipline_note ?? '');
+    setUtError('');
+  };
+
+  const saveUndertimeReview = async () => {
+    if (!undertimeLog) return;
+    setUtSaving(true);
+    setUtError('');
+    try {
+      const data = await apiFetch<{
+        log: AttendanceLog;
+        credits?: { vl_credits: number; sl_credits: number; sil_credits: number };
+      }>(`/api/admin/attendance/${undertimeLog.id}/undertime`, {
+        method: 'PUT',
+        auth: true,
+        body: JSON.stringify({
+          early_out_status: utStatus,
+          charge_leave_type: utLeaveType || null,
+          hr_discipline_note: utNote,
+        }),
+      });
+      setLogs((prev) =>
+        prev.map((l) => (l.id === undertimeLog.id ? { ...l, ...data.log } : l))
+      );
+      if (data.credits) {
+        setEmployees((prev) =>
+          prev.map((e) => (e.id === undertimeLog.employee_id ? { ...e, ...data.credits } : e))
+        );
+      }
+      setAlertNotice({
+        variant: 'success',
+        message: utLeaveType
+          ? `Early-out updated and ${Math.round((undertimeLog.undertime_minutes / 60) * 100) / 100}h undertime charged to ${utLeaveType}.`
+          : 'Early-out review saved.',
+      });
+      setUndertimeLog(null);
+    } catch (err) {
+      setUtError((err as Error).message);
+    } finally {
+      setUtSaving(false);
+    }
+  };
 
   useEffect(() => {
     if (!shiftPhotoLog) {
@@ -165,7 +218,7 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
   const [start, setStart] = useState(() => toPhtDateString(new Date(Date.now() - 14 * 86400000)));
   const [end, setEnd] = useState(() => toPhtDateString());
   const [search, setSearch] = useState('');
-  const [deptFilter, setDeptFilter] = useState('all');
+  const [positionFilter, setPositionFilter] = useState('all');
   const [selectedEmpId, setSelectedEmpId] = useState<number | null>(
     () => focusTarget?.employeeId ?? null
   );
@@ -294,7 +347,7 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
     if (focusTarget.workDate < start) setStart(focusTarget.workDate);
     if (focusTarget.workDate > end) setEnd(focusTarget.workDate);
     setSearch('');
-    setDeptFilter('all');
+    setPositionFilter('all');
     setStatusFilter('all');
     setSelectedEmpId(focusTarget.employeeId);
     setHighlightedDate(focusTarget.workDate);
@@ -316,10 +369,10 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
     [employees]
   );
 
-  const departments = useMemo(() => {
+  const positions = useMemo(() => {
     const set = new Set<string>();
     for (const emp of activeEmployees) {
-      if (emp.department) set.add(emp.department);
+      if (emp.position) set.add(emp.position);
     }
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [activeEmployees]);
@@ -407,16 +460,15 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
     const q = search.trim().toLowerCase();
     return employeeSummaries.filter(({ employee }) => {
       if (branchFilter !== 'all' && employee.branch_id !== branchFilter) return false;
-      if (deptFilter !== 'all' && employee.department !== deptFilter) return false;
+      if (positionFilter !== 'all' && employee.position !== positionFilter) return false;
       if (!q) return true;
       return (
         employee.full_name.toLowerCase().includes(q) ||
         employee.employee_code.toLowerCase().includes(q) ||
-        employee.department.toLowerCase().includes(q) ||
         employee.position.toLowerCase().includes(q)
       );
     });
-  }, [employeeSummaries, branchFilter, search, deptFilter]);
+  }, [employeeSummaries, branchFilter, search, positionFilter]);
 
   // Keep selected employee valid when filters or data change
   useEffect(() => {
@@ -530,7 +582,7 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
         { header: 'Date', format: 'text', minWidth: 16, bold: true },
         { header: 'Code', format: 'text', minWidth: 11 },
         { header: 'Employee', format: 'text', minWidth: 20, bold: true },
-        { header: 'Department', format: 'text', minWidth: 14 },
+        { header: 'Position', format: 'text', minWidth: 16 },
         { header: 'Time In', format: 'text', align: 'center', minWidth: 12 },
         { header: 'Break Out', format: 'text', align: 'center', minWidth: 12 },
         { header: 'Break In', format: 'text', align: 'center', minWidth: 12 },
@@ -549,7 +601,7 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
           `${date} (${weekday})`,
           l.employee_code ?? '',
           l.employee_name ?? '',
-          l.department ?? '',
+          l.position ?? '',
           cleanTime(l.time_in),
           cleanTime(l.break_out),
           cleanTime(l.break_in),
@@ -707,7 +759,7 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
             />
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 pb-0.5">
+          <div className="grid w-full grid-cols-2 gap-1.5 pb-0.5 sm:flex sm:w-auto sm:flex-wrap sm:items-center">
             {[
               { id: 'today' as const, label: 'Today' },
               { id: '7d' as const, label: 'Last 7 Days' },
@@ -758,15 +810,15 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
 
             <div className="flex items-center justify-between gap-2">
               <select
-                value={deptFilter}
-                onChange={(e) => setDeptFilter(e.target.value)}
-                aria-label="Filter by department"
+                value={positionFilter}
+                onChange={(e) => setPositionFilter(e.target.value)}
+                aria-label="Filter by position"
                 className="hris-input w-full px-2.5 py-1.5 text-xs"
               >
-                <option value="all">All Departments ({activeEmployees.length})</option>
-                {departments.map((d) => (
-                  <option key={d} value={d}>
-                    {d}
+                <option value="all">All Positions ({activeEmployees.length})</option>
+                {positions.map((p) => (
+                  <option key={p} value={p}>
+                    {p}
                   </option>
                 ))}
               </select>
@@ -819,7 +871,7 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
                           {employee.full_name}
                         </p>
                         <p className="truncate text-xs text-[var(--ink-muted)]">
-                          {employee.department} · {employee.employee_code}
+                          {employee.position} · {employee.employee_code}
                         </p>
                       </div>
                       <span
@@ -904,7 +956,7 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
                     </span>
                   </div>
                   <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-                    {selectedSummary.employee.department} · {selectedSummary.employee.position} ·{' '}
+                    {selectedSummary.employee.position} ·{' '}
                     {selectedSummary.employee.pay_basis === 'daily' ? 'Daily Rate' : 'Monthly Rate'}
                   </p>
                 </div>
@@ -1230,9 +1282,21 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
                                       </span>
                                     )}
                                   {flags.undertime && (
-                                    <span className="font-medium text-[var(--danger)]">
+                                    <button
+                                      type="button"
+                                      onClick={() => openUndertimeReview(log)}
+                                      className="inline-flex items-center gap-1 rounded bg-[var(--danger-soft)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--danger)] transition hover:underline"
+                                      title="Review early-out status or charge undertime to VL/SL/SIL credits"
+                                    >
                                       UT {formatDurationMinutes(log.undertime_minutes)}
-                                    </span>
+                                      {log.undertime_leave_type
+                                        ? ` · ${log.undertime_leave_type}`
+                                        : log.early_out_status === 'approved'
+                                          ? ' · Approved'
+                                          : log.early_out_status === 'unapproved'
+                                            ? ' · Unapproved'
+                                            : ' · Review'}
+                                    </button>
                                   )}
                                   {flags.unapprovedOt && (
                                     <span
@@ -1499,6 +1563,140 @@ export function DtrTab({ focusTarget, onFocusConsumed }: DtrTabProps = {}) {
           </div>
         </div>
       )}
+
+      {undertimeLog && (() => {
+        const emp = employees.find((e) => e.id === undertimeLog.employee_id);
+        const utHours = Math.round((undertimeLog.undertime_minutes / 60) * 100) / 100;
+        const creditDays = Math.round((utHours / 8) * 1000) / 1000;
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="dtr-undertime-review-title"
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !utSaving) setUndertimeLog(null);
+            }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+          >
+            <div className="hris-panel w-full max-w-lg overflow-hidden shadow-2xl">
+              <div className="flex items-start justify-between gap-3 border-b border-[var(--border)] px-5 py-3.5">
+                <div>
+                  <h3 id="dtr-undertime-review-title" className="text-sm font-bold text-[var(--ink)]">
+                    Review Early-Out &amp; Undertime
+                  </h3>
+                  <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                    {emp?.full_name ?? undertimeLog.employee_name} ·{' '}
+                    <span className="font-mono">{undertimeLog.work_date}</span> ·{' '}
+                    <span className="font-semibold text-[var(--ink)]">
+                      {undertimeLog.regular_hours}h worked
+                    </span>{' '}
+                    / <span className="font-semibold text-[var(--danger)]">{utHours}h undertime</span>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => !utSaving && setUndertimeLog(null)}
+                  className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
+
+              <div className="space-y-4 px-5 py-4">
+                <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-3.5 py-2.5 text-xs text-[var(--ink-secondary)]">
+                  <strong>DOLE Art. 84 &amp; 88:</strong> Actual time rendered ({undertimeLog.regular_hours}h) is always paid pro-rata and cannot be forfeited or offset with OT on another day. Disciplinary review is separate from payroll.
+                </div>
+
+                {utError && (
+                  <NotificationBanner variant="error" message={utError} onDismiss={() => setUtError('')} />
+                )}
+
+                <div>
+                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                    Early-Out Classification
+                  </label>
+                  <div className="mt-1.5 grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        { id: 'unreviewed', label: 'Unreviewed' },
+                        { id: 'approved', label: 'Approved Early-Out' },
+                        { id: 'unapproved', label: 'Unapproved (HR)' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setUtStatus(opt.id)}
+                        className={`rounded-lg border px-2.5 py-2 text-xs font-semibold transition ${
+                          utStatus === opt.id
+                            ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--ink)]'
+                            : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                    Charge {utHours}h Undertime ({creditDays}d) to Paid Leave Credits
+                  </label>
+                  <select
+                    value={utLeaveType}
+                    onChange={(e) => setUtLeaveType(e.target.value as 'VL' | 'SL' | 'SIL' | '')}
+                    className="hris-input mt-1.5 w-full px-3 py-2 text-sm"
+                  >
+                    <option value="">No — Deduct {utHours}h undertime in payroll</option>
+                    <option value="VL">
+                      Charge to VL (available: {emp?.vl_credits ?? 0}d)
+                    </option>
+                    <option value="SL">
+                      Charge to SL (available: {emp?.sl_credits ?? 0}d)
+                    </option>
+                    <option value="SIL">
+                      Charge to SIL (available: {emp?.sil_credits ?? 0}d)
+                    </option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
+                    HR / Disciplinary Note (optional — e.g. NTE, Written Warning, Supervisor Approval)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={utNote}
+                    onChange={(e) => setUtNote(e.target.value)}
+                    placeholder="Optional note for HR due process record..."
+                    className="hris-input mt-1.5 w-full px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 border-t border-[var(--border)] bg-[var(--surface-subtle)] px-5 py-3">
+                <button
+                  type="button"
+                  disabled={utSaving}
+                  onClick={() => setUndertimeLog(null)}
+                  className="hris-btn-secondary px-3.5 py-1.5 text-xs"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={utSaving}
+                  onClick={saveUndertimeReview}
+                  className="hris-btn-primary px-4 py-1.5 text-xs"
+                >
+                  {utSaving ? 'Saving...' : 'Save Review'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

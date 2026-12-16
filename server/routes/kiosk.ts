@@ -5,7 +5,12 @@ import {
   decodePhotoDataUrl,
   isValidPhotoKey,
 } from '../edgePhotoStorage.ts';
-import { computeAttendanceMetrics, round2, toPhtDate } from '../phPayroll.ts';
+import {
+  computeAttendanceMetrics,
+  normalizeOtherDeductions,
+  round2,
+  toPhtDate,
+} from '../phPayroll.ts';
 import {
   authenticateKioskEmployee,
   formatMins,
@@ -240,9 +245,9 @@ kioskRoutes.post('/punch', async (c) => {
       INSERT INTO attendance_logs (
         employee_id, punch_branch_id, work_date, time_in, break_out, break_in, time_out,
         time_in_photo, break_out_photo, break_in_photo, time_out_photo,
-        break_minutes, regular_hours, overtime_hours, night_diff_hours,
+        break_minutes, regular_hours, overtime_hours, night_diff_hours, overtime_night_diff_hours,
         late_minutes, undertime_minutes, status, notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')
       `,
       [
         emp.id,
@@ -260,6 +265,7 @@ kioskRoutes.post('/punch', async (c) => {
         metrics.regular_hours,
         metrics.overtime_hours,
         metrics.night_diff_hours,
+        metrics.overtime_night_diff_hours,
         metrics.late_minutes,
         metrics.undertime_minutes,
         metrics.status,
@@ -273,7 +279,7 @@ kioskRoutes.post('/punch', async (c) => {
           time_in = ?, break_out = ?, break_in = ?, time_out = ?,
           time_in_photo = ?, break_out_photo = ?, break_in_photo = ?, time_out_photo = ?,
           break_minutes = ?, regular_hours = ?, overtime_hours = ?,
-          night_diff_hours = ?, late_minutes = ?, undertime_minutes = ?, status = ?
+          night_diff_hours = ?, overtime_night_diff_hours = ?, late_minutes = ?, undertime_minutes = ?, status = ?
       WHERE id = ?
       `,
       [
@@ -290,6 +296,7 @@ kioskRoutes.post('/punch', async (c) => {
         metrics.regular_hours,
         metrics.overtime_hours,
         metrics.night_diff_hours,
+        metrics.overtime_night_diff_hours,
         metrics.late_minutes,
         metrics.undertime_minutes,
         metrics.status,
@@ -369,7 +376,7 @@ kioskRoutes.post('/leave', async (c) => {
   const { emp } = auth;
   const db = c.get('db');
 
-  const allowedLeaveTypes = ['VL', 'SL', 'SIL', 'Emergency', 'Unpaid'];
+  const allowedLeaveTypes = ['VL', 'SL', 'SIL', 'Solo Parent', 'Paternity', 'Emergency', 'Unpaid'];
   const startMs = start_date ? Date.parse(`${start_date}T00:00:00Z`) : Number.NaN;
   const endMs = end_date ? Date.parse(`${end_date}T00:00:00Z`) : Number.NaN;
   const computedDays =
@@ -680,7 +687,7 @@ kioskRoutes.post('/requests/update', async (c) => {
       );
     }
 
-    const allowedLeaveTypes = ['VL', 'SL', 'SIL', 'Emergency', 'Unpaid'];
+    const allowedLeaveTypes = ['VL', 'SL', 'SIL', 'Solo Parent', 'Paternity', 'Emergency', 'Unpaid'];
     const startMs = body.start_date ? Date.parse(`${body.start_date}T00:00:00Z`) : Number.NaN;
     const endMs = body.end_date ? Date.parse(`${body.end_date}T00:00:00Z`) : Number.NaN;
     const computedDays =
@@ -963,4 +970,121 @@ kioskRoutes.post('/change-pin', async (c) => {
   }
   await db.run('UPDATE employees SET kiosk_pin = ? WHERE id = ?', [hashPin(next), emp.id]);
   return c.json({ message: 'Your 4-digit kiosk PIN has been updated.' });
+});
+
+kioskRoutes.post('/payslips', async (c) => {
+  const { employee_id, pin } = (await c.req.json().catch(() => ({}))) as {
+    employee_id?: number;
+    pin?: string;
+  };
+  const auth = await authenticateKioskEmployee(c, employee_id, pin);
+  if ('response' in auth) return auth.response;
+  const { emp } = auth;
+  const db = c.get('db');
+
+  const [settings, rows] = await Promise.all([
+    getSettings(db),
+    db.all<Record<string, unknown>>(
+      `
+      SELECT
+        pi.id, pi.payroll_run_id, pi.employee_id, pi.employee_name, pi.employee_code,
+        pi.department, pi.position, pi.pay_basis, pi.base_rate,
+        pi.days_worked, pi.absent_days, pi.paid_leave_days,
+        pi.regular_hours, pi.overtime_hours, pi.night_diff_hours,
+        pi.late_minutes, pi.undertime_minutes,
+        pi.basic_pay, pi.overtime_pay, pi.night_diff_pay, pi.holiday_pay,
+        pi.allowance_pay, pi.cash_incentive, pi.late_undertime_deduction, pi.gross_pay,
+        pi.sss_ee, pi.philhealth_ee, pi.pagibig_ee, pi.withholding_tax, pi.constant_deductions,
+        pi.sss_loan, pi.pagibig_loan, pi.cash_borrow, pi.cash_advance,
+        pi.other_deductions, pi.non_constant_deductions,
+        pi.total_deductions, pi.net_pay, pi.adjustment_notes,
+        pr.branch_id AS run_branch_id,
+        pr.period_start AS run_period_start,
+        pr.period_end AS run_period_end,
+        pr.pay_date AS run_pay_date,
+        pr.pay_frequency AS run_pay_frequency,
+        pr.status AS run_status,
+        b.name AS branch_name,
+        b.business_name AS branch_business_name,
+        b.address AS branch_address
+      FROM payroll_items pi
+      INNER JOIN payroll_runs pr ON pr.id = pi.payroll_run_id
+      LEFT JOIN branches b ON b.id = pr.branch_id
+      WHERE pi.employee_id = ? AND pr.status = 'finalized'
+      ORDER BY pr.period_end DESC, pr.id DESC
+      LIMIT 24
+      `,
+      [emp.id]
+    ),
+  ]);
+
+  const payslips = rows.map((r) => ({
+    run: {
+      id: Number(r.payroll_run_id),
+      branch_id: r.run_branch_id != null ? Number(r.run_branch_id) : null,
+      branch_name: String(r.branch_name ?? ''),
+      business_name: String(r.branch_business_name ?? ''),
+      period_start: String(r.run_period_start ?? ''),
+      period_end: String(r.run_period_end ?? ''),
+      pay_date: String(r.run_pay_date ?? ''),
+      pay_frequency: String(r.run_pay_frequency ?? 'semi-monthly'),
+      status: 'finalized' as const,
+    },
+    branch:
+      r.run_branch_id != null
+        ? {
+            id: Number(r.run_branch_id),
+            name: String(r.branch_name ?? ''),
+            business_name: String(r.branch_business_name ?? ''),
+            address: String(r.branch_address ?? ''),
+          }
+        : null,
+    item: {
+      id: Number(r.id),
+      payroll_run_id: Number(r.payroll_run_id),
+      employee_id: Number(r.employee_id),
+      employee_name: String(r.employee_name ?? ''),
+      employee_code: String(r.employee_code ?? ''),
+      department: String(r.department ?? ''),
+      position: String(r.position ?? ''),
+      pay_basis: String(r.pay_basis ?? 'daily'),
+      base_rate: Number(r.base_rate ?? 0),
+      days_worked: Number(r.days_worked ?? 0),
+      absent_days: Number(r.absent_days ?? 0),
+      paid_leave_days: Number(r.paid_leave_days ?? 0),
+      regular_hours: Number(r.regular_hours ?? 0),
+      overtime_hours: Number(r.overtime_hours ?? 0),
+      night_diff_hours: Number(r.night_diff_hours ?? 0),
+      late_minutes: Number(r.late_minutes ?? 0),
+      undertime_minutes: Number(r.undertime_minutes ?? 0),
+      basic_pay: Number(r.basic_pay ?? 0),
+      overtime_pay: Number(r.overtime_pay ?? 0),
+      night_diff_pay: Number(r.night_diff_pay ?? 0),
+      holiday_pay: Number(r.holiday_pay ?? 0),
+      allowance_pay: Number(r.allowance_pay ?? 0),
+      cash_incentive: Number(r.cash_incentive ?? 0),
+      late_undertime_deduction: Number(r.late_undertime_deduction ?? 0),
+      gross_pay: Number(r.gross_pay ?? 0),
+      sss_ee: Number(r.sss_ee ?? 0),
+      philhealth_ee: Number(r.philhealth_ee ?? 0),
+      pagibig_ee: Number(r.pagibig_ee ?? 0),
+      withholding_tax: Number(r.withholding_tax ?? 0),
+      constant_deductions: Number(r.constant_deductions ?? 0),
+      sss_loan: Number(r.sss_loan ?? 0),
+      pagibig_loan: Number(r.pagibig_loan ?? 0),
+      cash_borrow: Number(r.cash_borrow ?? 0),
+      cash_advance: Number(r.cash_advance ?? 0),
+      other_deductions: normalizeOtherDeductions(r.other_deductions),
+      non_constant_deductions: Number(r.non_constant_deductions ?? 0),
+      total_deductions: Number(r.total_deductions ?? 0),
+      net_pay: Number(r.net_pay ?? 0),
+      adjustment_notes: String(r.adjustment_notes ?? ''),
+    },
+  }));
+
+  return c.json({
+    company_name: settings.company_name,
+    company_address: settings.company_address,
+    payslips,
+  });
 });

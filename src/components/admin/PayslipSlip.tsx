@@ -27,10 +27,37 @@ function formatDateCovered(start: string, end: string): string {
 }
 
 export interface PayslipSlipProps {
-  item: PayrollItem;
-  run: PayrollRun;
-  settings: CompanySettings | null;
-  branch?: Branch | null;
+  item: Pick<
+    PayrollItem,
+    | 'employee_name'
+    | 'pay_basis'
+    | 'base_rate'
+    | 'regular_hours'
+    | 'absent_days'
+    | 'basic_pay'
+    | 'overtime_pay'
+    | 'night_diff_pay'
+    | 'holiday_pay'
+    | 'allowance_pay'
+    | 'cash_incentive'
+    | 'late_undertime_deduction'
+    | 'gross_pay'
+    | 'sss_ee'
+    | 'philhealth_ee'
+    | 'pagibig_ee'
+    | 'withholding_tax'
+    | 'sss_loan'
+    | 'pagibig_loan'
+    | 'cash_borrow'
+    | 'cash_advance'
+    | 'other_deductions'
+    | 'total_deductions'
+    | 'net_pay'
+    | 'adjustment_notes'
+  >;
+  run: Pick<PayrollRun, 'period_start' | 'period_end'>;
+  settings: Pick<CompanySettings, 'company_name' | 'company_address'> | null;
+  branch?: Pick<Branch, 'name' | 'business_name'> | null;
 }
 
 export function PayslipSlip({ item, run, settings, branch }: PayslipSlipProps) {
@@ -52,6 +79,9 @@ export function PayslipSlip({ item, run, settings, branch }: PayslipSlipProps) {
     { label: 'SSS', amount: item.sss_ee },
     { label: 'PHILHEALTH', amount: item.philhealth_ee },
     { label: 'PAG-IBIG', amount: item.pagibig_ee },
+    ...((item.withholding_tax ?? 0) > 0
+      ? [{ label: 'WITHHOLDING TAX', amount: item.withholding_tax ?? 0 }]
+      : []),
     { label: 'SSS LOAN', amount: item.sss_loan ?? 0 },
     { label: 'PAG-IBIG LOAN', amount: item.pagibig_loan ?? 0 },
     { label: 'CASH BORROW', amount: item.cash_borrow ?? 0 },

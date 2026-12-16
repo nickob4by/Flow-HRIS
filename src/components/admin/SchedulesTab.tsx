@@ -106,7 +106,7 @@ export function SchedulesTab() {
   const [employees, setEmployees] = useState<ScheduleEmployee[]>([]);
   const [presets, setPresets] = useState<ShiftPreset[]>([]);
   const [schedules, setSchedules] = useState<ShiftSchedule[]>([]);
-  const [deptFilter, setDeptFilter] = useState('');
+  const [positionFilter, setPositionFilter] = useState('');
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState('');
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
@@ -120,6 +120,10 @@ export function SchedulesTab() {
 
   // Shift Settings modal (edit Opening/Mid/Closing times & add custom shift templates)
   const [presetsOpen, setPresetsOpen] = useState(false);
+  const [mobileDayIdx, setMobileDayIdx] = useState(() => {
+    const dow = new Date(`${toPhtDateString()}T00:00:00Z`).getUTCDay();
+    return dow === 0 ? 6 : dow - 1;
+  });
   const [editingPresetId, setEditingPresetId] = useState<number | null>(null);
   const [editPresetName, setEditPresetName] = useState('');
   const [editPresetStart, setEditPresetStart] = useState('09:00');
@@ -183,17 +187,17 @@ export function SchedulesTab() {
     [employees, branchFilter]
   );
 
-  const departments = useMemo(
-    () => Array.from(new Set(branchScopedEmployees.map((e) => e.department))).sort(),
+  const positions = useMemo(
+    () => Array.from(new Set(branchScopedEmployees.map((e) => e.position).filter(Boolean))).sort(),
     [branchScopedEmployees]
   );
 
   const visibleEmployees = useMemo(
     () =>
-      deptFilter
-        ? branchScopedEmployees.filter((e) => e.department === deptFilter)
+      positionFilter
+        ? branchScopedEmployees.filter((e) => e.position === positionFilter)
         : branchScopedEmployees,
-    [branchScopedEmployees, deptFilter]
+    [branchScopedEmployees, positionFilter]
   );
 
   const groupedByBranch = useMemo(() => {
@@ -298,7 +302,6 @@ export function SchedulesTab() {
       body: JSON.stringify({
         start: weekStart,
         end: weekEnd,
-        department: deptFilter || undefined,
         branch_id: branchFilter === 'all' ? undefined : branchFilter,
       }),
     });
@@ -373,11 +376,10 @@ export function SchedulesTab() {
 
   const handleExportExcel = async () => {
     const branchSuffix = activeBranch ? ` · Branch: ${activeBranch.name}` : ' · All Branches';
-    const deptSuffix = deptFilter ? ` · Department: ${deptFilter}` : '';
+    const posSuffix = positionFilter ? ` · Position: ${positionFilter}` : '';
     const rows = visibleEmployees.map((emp) => [
       emp.full_name,
       emp.branch_name || 'Unassigned',
-      emp.department,
       emp.position,
       ...weekDates.map((date) => {
         const s = scheduleMap.get(`${emp.id}::${date}`);
@@ -389,7 +391,6 @@ export function SchedulesTab() {
 
     const footerRow: Array<string | number> = [
       'Daily Headcount',
-      '',
       '',
       '',
       ...dailyCounts.map((dc) => (dc.off > 0 ? `${dc.onDuty} In · ${dc.off} OFF` : `${dc.onDuty} In`)),
@@ -404,12 +405,11 @@ export function SchedulesTab() {
       sheetName: 'Weekly Schedule',
       companyName: activeBranch?.business_name || companyName,
       title: 'Weekly Shift Schedule',
-      subtitle: `${formatShortDate(weekStart)} – ${formatShortDate(weekEnd)}, ${weekStart.slice(0, 4)}${branchSuffix}${deptSuffix}`,
+      subtitle: `${formatShortDate(weekStart)} – ${formatShortDate(weekEnd)}, ${weekStart.slice(0, 4)}${branchSuffix}${posSuffix}`,
       columns: [
         { header: 'Employee', format: 'text', minWidth: 20, bold: true },
         { header: 'Branch', format: 'text', minWidth: 14 },
-        { header: 'Department', format: 'text', minWidth: 14 },
-        { header: 'Position', format: 'text', minWidth: 14 },
+        { header: 'Position', format: 'text', minWidth: 16 },
         ...weekDates.map((d, i) => ({
           header: `${DAY_NAMES[i]} (${formatShortDate(d)})`,
           format: 'text' as const,
@@ -501,9 +501,9 @@ export function SchedulesTab() {
     ctx.fillStyle = '#57575f';
     ctx.font = '500 13px "DM Sans", system-ui, sans-serif';
     const branchSuffix = activeBranch ? ` · Branch: ${activeBranch.name}` : ' · All Branches';
-    const deptSuffix = deptFilter ? ` · Department: ${deptFilter}` : ' · All Departments';
+    const posSuffix = positionFilter ? ` · Position: ${positionFilter}` : ' · All Positions';
     ctx.fillText(
-      `Week of ${formatShortDate(weekStart)} – ${formatShortDate(weekEnd)}, ${weekStart.slice(0, 4)}${branchSuffix}${deptSuffix}`,
+      `Week of ${formatShortDate(weekStart)} – ${formatShortDate(weekEnd)}, ${weekStart.slice(0, 4)}${branchSuffix}${posSuffix}`,
       padX + 20,
       padY + 48
     );
@@ -553,7 +553,7 @@ export function SchedulesTab() {
 
       ctx.fillStyle = '#57575f';
       ctx.font = '500 11px "DM Sans", system-ui, sans-serif';
-      ctx.fillText(`${emp.department} · ${emp.position}`, tableX + 16, ry + 44, empColW - 24);
+      ctx.fillText(emp.position, tableX + 16, ry + 44, empColW - 24);
 
       weekDates.forEach((date, colIdx) => {
         const cx = tableX + empColW + colIdx * dayColW;
@@ -635,7 +635,7 @@ export function SchedulesTab() {
           <p className="print-only text-xs text-[var(--ink-secondary)]">
             Week of {formatShortDate(weekStart)} – {formatShortDate(weekEnd)}, {weekStart.slice(0, 4)}
             {activeBranch ? ` · Branch: ${activeBranch.name}` : ' · All Branches'}
-            {deptFilter ? ` · Department: ${deptFilter}` : ' · All Departments'}
+            {positionFilter ? ` · Position: ${positionFilter}` : ' · All Positions'}
             {' · '}
             {visibleEmployees.length} {visibleEmployees.length === 1 ? 'Employee' : 'Employees'}
           </p>
@@ -676,7 +676,7 @@ export function SchedulesTab() {
             type="button"
             onClick={() => {
               setBranchFilter('all');
-              setDeptFilter('');
+              setPositionFilter('');
             }}
             className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
               branchFilter === 'all'
@@ -697,7 +697,7 @@ export function SchedulesTab() {
                 type="button"
                 onClick={() => {
                   setBranchFilter(b.id);
-                  setDeptFilter('');
+                  setPositionFilter('');
                 }}
                 className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
                   active
@@ -743,15 +743,15 @@ export function SchedulesTab() {
           </button>
 
           <select
-            value={deptFilter}
-            onChange={(e) => setDeptFilter(e.target.value)}
-            aria-label="Filter schedule by department"
+            value={positionFilter}
+            onChange={(e) => setPositionFilter(e.target.value)}
+            aria-label="Filter schedule by position"
             className="hris-input px-3 py-1.5 text-xs"
           >
-            <option value="">All Departments</option>
-            {departments.map((d) => (
-              <option key={d} value={d}>
-                {d}
+            <option value="">All Positions</option>
+            {positions.map((p) => (
+              <option key={p} value={p}>
+                {p}
               </option>
             ))}
           </select>
@@ -769,7 +769,7 @@ export function SchedulesTab() {
           <button
             type="button"
             onClick={handleClearWeek}
-            className="inline-flex items-center gap-1.5 rounded-[0.625rem] border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--danger)] transition hover:brightness-95"
+            className="inline-flex min-h-[44px] md:min-h-0 items-center gap-1.5 rounded-[0.625rem] border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--danger)] transition hover:brightness-95"
           >
             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
             Clear All
@@ -797,8 +797,102 @@ export function SchedulesTab() {
         </div>
       )}
 
-      {/* Mon–Sun Weekly Grid */}
-      <div className="hris-panel print-schedule-wrap overflow-x-auto">
+      {/* Mobile Day-by-Day Schedule View (avoids 1,034px table overflow on phones) */}
+      <div className="no-print space-y-3 md:hidden">
+        <div className="grid grid-cols-7 gap-1 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-1">
+          {weekDates.map((date, idx) => {
+            const active = mobileDayIdx === idx;
+            const isToday = date === today;
+            return (
+              <button
+                key={date}
+                type="button"
+                onClick={() => setMobileDayIdx(idx)}
+                className={`flex min-h-[44px] flex-col items-center justify-center rounded-lg px-1 py-1 text-[11px] font-semibold transition ${
+                  active
+                    ? 'bg-[var(--surface)] text-[var(--ink)] shadow-xs ring-1 ring-[var(--border)]'
+                    : isToday
+                      ? 'text-[var(--accent)]'
+                      : 'text-[var(--ink-muted)]'
+                }`}
+              >
+                <span>{DAY_NAMES[idx]}</span>
+                <span className="font-mono text-[10px] opacity-80">{date.slice(8)}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="space-y-2.5">
+          {loading ? (
+            <div className="hris-panel px-4 py-8 text-center text-sm text-[var(--ink-muted)]">
+              Loading schedule...
+            </div>
+          ) : visibleEmployees.length === 0 ? (
+            <div className="hris-panel px-4 py-8 text-center text-sm text-[var(--ink-muted)]">
+              No employees found for this branch/position filter.
+            </div>
+          ) : (
+            (() => {
+              const activeDate = weekDates[mobileDayIdx] ?? weekDates[0];
+              return groupedByBranch.map((group) => (
+                <div key={group.id ?? 'unassigned'} className="space-y-2">
+                  {showBranchGroupHeaders && (
+                    <p className="px-1 text-xs font-bold uppercase tracking-wider text-[var(--ink-secondary)]">
+                      {group.name} ({group.employees.length})
+                    </p>
+                  )}
+                  {group.employees.map((emp) => {
+                    const sched = scheduleMap.get(`${emp.id}::${activeDate}`);
+                    return (
+                      <button
+                        key={emp.id}
+                        type="button"
+                        onClick={() => openCellEditor(emp, activeDate)}
+                        className="hris-panel flex min-h-[56px] w-full items-center justify-between gap-3 px-4 py-3 text-left transition hover:bg-[var(--surface-hover)]"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-semibold text-[var(--ink)]">
+                            {emp.full_name}
+                          </p>
+                          <p className="truncate text-xs text-[var(--ink-muted)]">
+                            {emp.position}
+                          </p>
+                        </div>
+                        <div
+                          className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-right text-xs ${
+                            sched
+                              ? cellStyles(sched.color, sched.is_rest_day)
+                              : 'border-dashed border-[var(--border)] text-[var(--ink-muted)]'
+                          }`}
+                        >
+                          {sched ? (
+                            <>
+                              <p className="font-semibold">
+                                {sched.is_rest_day ? 'Rest Day / OFF' : sched.label}
+                              </p>
+                              {!sched.is_rest_day && (
+                                <p className="font-mono text-[11px] opacity-85">
+                                  {formatTime12(sched.shift_start)}–{formatTime12(sched.shift_end)}
+                                </p>
+                              )}
+                            </>
+                          ) : (
+                            <span>+ Assign</span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              ));
+            })()
+          )}
+        </div>
+      </div>
+
+      {/* Mon–Sun Weekly Grid (md+ and print) */}
+      <div className="hris-panel print-schedule-wrap hidden overflow-x-auto md:block print:block">
         <table className="print-schedule-table w-full border-collapse text-left text-xs">
           <thead className="border-b border-[var(--border)] bg-[var(--surface-subtle)]">
             <tr>
@@ -847,7 +941,7 @@ export function SchedulesTab() {
             ) : visibleEmployees.length === 0 ? (
               <tr>
                 <td colSpan={8} className="px-4 py-10 text-center text-sm text-[var(--ink-muted)]">
-                  No employees found for the selected branch/department filter.
+                  No employees found for the selected branch/position filter.
                 </td>
               </tr>
             ) : (
@@ -877,7 +971,7 @@ export function SchedulesTab() {
                           {emp.full_name}
                         </p>
                         <p className="text-[11px] text-[var(--ink-muted)] whitespace-nowrap">
-                          {emp.department} · {emp.position}
+                          {emp.position}
                         </p>
                       </td>
                       {weekDates.map((date) => {
@@ -1316,8 +1410,8 @@ export function SchedulesTab() {
         variant="danger"
         title="Clear Weekly Schedule?"
         message={`Clear ${
-          deptFilter
-            ? `${deptFilter} department shifts`
+          positionFilter
+            ? `${positionFilter} shifts`
             : 'ALL employee shifts'
         } for ${formatShortDate(weekStart)} – ${formatShortDate(weekEnd)}? This cannot be undone.`}
         confirmLabel="Clear Shifts"

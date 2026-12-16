@@ -219,7 +219,7 @@ export function HolidaysTab() {
               key={f.id}
               type="button"
               onClick={() => setTypeFilter(f.id)}
-              className={`rounded-md px-2.5 py-1.5 text-xs font-semibold transition ${
+              className={`min-h-[44px] sm:min-h-0 rounded-md px-2.5 py-1.5 text-xs font-semibold transition ${
                 typeFilter === f.id
                   ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
                   : 'text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]'
@@ -269,7 +269,7 @@ export function HolidaysTab() {
                   type="button"
                   onClick={() => startEdit(h)}
                   aria-label={`Edit ${h.name}`}
-                  className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]"
+                  className="inline-flex h-11 w-11 sm:h-8 sm:w-8 items-center justify-center rounded-lg text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]"
                 >
                   <Edit2 className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -277,7 +277,7 @@ export function HolidaysTab() {
                   type="button"
                   onClick={() => deleteHoliday(h.id)}
                   aria-label={`Delete ${h.name}`}
-                  className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+                  className="inline-flex h-11 w-11 sm:h-8 sm:w-8 items-center justify-center rounded-lg text-[var(--ink-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
                 >
                   <Trash2 className="h-4 w-4" aria-hidden="true" />
                 </button>

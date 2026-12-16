@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowRight,
   Building2,
+  Calculator,
   Check,
   CheckCheck,
   CheckCircle2,
@@ -22,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
+import { DoleFinalPayModal } from './DoleFinalPayModal';
 import {
   computePayPeriodRange,
   describePayCycle,
@@ -129,6 +131,7 @@ export function PayrollTab({ initialBranchId, onInitialBranchConsumed }: Payroll
     () => initialBranchId ?? null
   );
   const [runs, setRuns] = useState<PayrollRun[]>([]);
+  const [finalPayOpen, setFinalPayOpen] = useState(false);
   const [selectedRun, setSelectedRun] = useState<PayrollRun | null>(null);
   const [items, setItems] = useState<PayrollItem[]>([]);
   const [settings, setSettings] = useState<CompanySettings | null>(null);
@@ -161,7 +164,7 @@ export function PayrollTab({ initialBranchId, onInitialBranchConsumed }: Payroll
   const [deleteRunId, setDeleteRunId] = useState<number | null>(null);
   const [runStatusFilter, setRunStatusFilter] = useState<'all' | 'draft' | 'finalized'>('all');
   const [search, setSearch] = useState('');
-  const [deptFilter, setDeptFilter] = useState('');
+  const [positionFilter, setPositionFilter] = useState('');
 
   const filteredRuns = useMemo(
     () =>
@@ -174,8 +177,8 @@ export function PayrollTab({ initialBranchId, onInitialBranchConsumed }: Payroll
     [filteredRuns, selectedRun]
   );
 
-  const departments = useMemo(
-    () => Array.from(new Set(items.map((i) => i.department))).sort(),
+  const positions = useMemo(
+    () => Array.from(new Set(items.map((i) => i.position).filter(Boolean))).sort(),
     [items]
   );
 
@@ -198,15 +201,15 @@ export function PayrollTab({ initialBranchId, onInitialBranchConsumed }: Payroll
           : adjustedItems;
     const q = search.trim().toLowerCase();
     return base.filter((item) => {
-      if (deptFilter && item.department !== deptFilter) return false;
+      if (positionFilter && item.position !== positionFilter) return false;
       if (!q) return true;
       return (
         item.employee_name.toLowerCase().includes(q) ||
         item.employee_code.toLowerCase().includes(q) ||
-        item.department.toLowerCase().includes(q)
+        item.position.toLowerCase().includes(q)
       );
     });
-  }, [selectedRun?.status, viewTab, items, pendingItems, adjustedItems, search, deptFilter]);
+  }, [selectedRun?.status, viewTab, items, pendingItems, adjustedItems, search, positionFilter]);
 
   const runSubtotals = useMemo(() => {
     const constant = round2(items.reduce((s, i) => s + getConstantTotal(i), 0));
@@ -478,7 +481,7 @@ export function PayrollTab({ initialBranchId, onInitialBranchConsumed }: Payroll
       columns: [
         { header: 'Code', format: 'text', minWidth: 11 },
         { header: 'Employee', format: 'text', minWidth: 20, bold: true },
-        { header: 'Department', format: 'text', minWidth: 14 },
+        { header: 'Position', format: 'text', minWidth: 16 },
         { header: 'Days', format: 'integer', minWidth: 8, sum: true },
         { header: 'Reg Hrs', format: 'decimal', minWidth: 10, sum: true },
         { header: 'Basic Pay', format: 'currency', minWidth: 13, sum: true },
@@ -513,7 +516,7 @@ export function PayrollTab({ initialBranchId, onInitialBranchConsumed }: Payroll
       rows: exportRows.map((i) => [
         i.employee_code,
         i.employee_name,
-        i.department,
+        i.position,
         i.days_worked,
         i.regular_hours,
         i.basic_pay,
@@ -626,7 +629,7 @@ export function PayrollTab({ initialBranchId, onInitialBranchConsumed }: Payroll
     setSelectedRun(null);
     setItems([]);
     setSearch('');
-    setDeptFilter('');
+    setPositionFilter('');
     setRunStatusFilter('all');
     void loadRuns(activeBranchId, true);
   }, [activeBranchId]);
@@ -704,27 +707,37 @@ export function PayrollTab({ initialBranchId, onInitialBranchConsumed }: Payroll
             Step 1: Generate Gross Pay · Step 2: Review &amp; Adjust each employee · Step 3: Finalize &amp; Export
           </p>
         </div>
-        {runs.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setShowGenerator((prev) => !prev)}
-            className={`${
-              showGenerator ? 'hris-btn-secondary' : 'hris-btn-primary'
-            } inline-flex items-center gap-1.5 px-4 py-2 text-xs`}
+            onClick={() => setFinalPayOpen(true)}
+            className="hris-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs"
           >
-            {showGenerator ? (
-              <>
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-                Close Generator
-              </>
-            ) : (
-              <>
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                New Payroll Run
-              </>
-            )}
+            <Calculator className="h-3.5 w-3.5" aria-hidden="true" />
+            DOLE Final Pay
           </button>
-        )}
+          {runs.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowGenerator((prev) => !prev)}
+              className={`${
+                showGenerator ? 'hris-btn-secondary' : 'hris-btn-primary'
+              } inline-flex items-center gap-1.5 px-4 py-2 text-xs`}
+            >
+              {showGenerator ? (
+                <>
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  Close Generator
+                </>
+              ) : (
+                <>
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  New Payroll Run
+                </>
+              )}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Strictly Per-Branch Tabs (1 tab per branch, zero branch mix-ups) */}
@@ -857,7 +870,7 @@ export function PayrollTab({ initialBranchId, onInitialBranchConsumed }: Payroll
             )}
           </div>
 
-          <div className="flex flex-wrap items-end gap-3">
+          <div className="grid grid-cols-2 items-end gap-3 sm:flex sm:flex-wrap">
             <div>
               <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
                 Cutoff Start
@@ -867,7 +880,7 @@ export function PayrollTab({ initialBranchId, onInitialBranchConsumed }: Payroll
                 required
                 value={periodStart}
                 onChange={(e) => setPeriodStart(e.target.value)}
-                className="hris-input mt-1 px-3 py-2 text-sm"
+                className="hris-input mt-1 w-full px-3 py-2 text-sm sm:w-auto"
               />
             </div>
             <div>
@@ -879,10 +892,10 @@ export function PayrollTab({ initialBranchId, onInitialBranchConsumed }: Payroll
                 required
                 value={periodEnd}
                 onChange={(e) => setPeriodEnd(e.target.value)}
-                className="hris-input mt-1 px-3 py-2 text-sm"
+                className="hris-input mt-1 w-full px-3 py-2 text-sm sm:w-auto"
               />
             </div>
-            <div>
+            <div className="col-span-2 sm:col-span-1">
               <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
                 Pay Date
               </label>
@@ -891,13 +904,13 @@ export function PayrollTab({ initialBranchId, onInitialBranchConsumed }: Payroll
                 required
                 value={payDate}
                 onChange={(e) => setPayDate(e.target.value)}
-                className="hris-input mt-1 px-3 py-2 text-sm"
+                className="hris-input mt-1 w-full px-3 py-2 text-sm sm:w-auto"
               />
             </div>
             <button
               type="submit"
               disabled={running}
-              className="hris-btn-primary ml-auto inline-flex items-center gap-2 px-5 py-2.5 text-sm"
+              className="hris-btn-primary col-span-2 inline-flex w-full items-center justify-center gap-2 px-5 py-2.5 text-sm sm:ml-auto sm:w-auto"
             >
               <Play className="h-4 w-4" aria-hidden="true" />
               {running ? 'Generating...' : 'Generate Gross Pay'}
@@ -1247,15 +1260,15 @@ export function PayrollTab({ initialBranchId, onInitialBranchConsumed }: Payroll
               </div>
 
               <select
-                value={deptFilter}
-                onChange={(e) => setDeptFilter(e.target.value)}
-                aria-label="Filter payroll by department"
+                value={positionFilter}
+                onChange={(e) => setPositionFilter(e.target.value)}
+                aria-label="Filter payroll by position"
                 className="hris-input px-3 py-2 text-xs"
               >
-                <option value="">All Departments</option>
-                {departments.map((d) => (
-                  <option key={d} value={d}>
-                    {d}
+                <option value="">All Positions</option>
+                {positions.map((p) => (
+                  <option key={p} value={p}>
+                    {p}
                   </option>
                 ))}
               </select>
@@ -1322,7 +1335,7 @@ export function PayrollTab({ initialBranchId, onInitialBranchConsumed }: Payroll
                                 {item.employee_name}
                               </p>
                               <p className="text-[11px] text-[var(--ink-muted)] whitespace-nowrap">
-                                {item.department} · {item.days_worked}d · {item.regular_hours}h reg
+                                {item.position} · {item.days_worked}d · {item.regular_hours}h reg
                                 {(item.paid_leave_days ?? 0) > 0 &&
                                   ` · +${item.paid_leave_days}d leave`}
                                 {(item.absent_days ?? 0) > 0 && ` · ${item.absent_days}d absent`}
@@ -1589,7 +1602,7 @@ export function PayrollTab({ initialBranchId, onInitialBranchConsumed }: Payroll
                   Adjust Payroll — {adjustItem.employee_name}
                 </h3>
                 <p className="text-xs text-[var(--ink-muted)]">
-                  {adjustItem.employee_code} · {adjustItem.department} · {adjustItem.position}
+                  {adjustItem.employee_code} · {adjustItem.position}
                   {adjustIdx >= 0 &&
                     ` · ${adjustIdx + 1} of ${activeList.length} ${
                       viewTab === 'pending' ? 'unadjusted' : 'adjusted'
@@ -2125,6 +2138,8 @@ export function PayrollTab({ initialBranchId, onInitialBranchConsumed }: Payroll
         onConfirm={confirmDeleteRun}
         onCancel={() => setDeleteRunId(null)}
       />
+
+      <DoleFinalPayModal open={finalPayOpen} onClose={() => setFinalPayOpen(false)} />
     </div>
   );
 }

@@ -18,15 +18,14 @@ import {
   Store,
   Trash2,
   Upload,
-  X,
 } from 'lucide-react';
 import { apiFetch, getAdminToken, setAdminToken } from '../../lib/api';
 import { computePayPeriodRange, describePayCycle, WEEKDAY_NAMES } from '../../lib/format';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { NotificationBanner } from '../NotificationBanner';
-import type { Branch, CompanySettings, Department, PayFrequency } from '../../../server/types';
+import type { Branch, CompanySettings, PayFrequency } from '../../../server/types';
 
-type SettingsSection = 'company' | 'branches' | 'payroll' | 'departments' | 'security' | 'system';
+type SettingsSection = 'company' | 'branches' | 'payroll' | 'security' | 'system';
 
 interface SystemInfo {
   local_url: string;
@@ -81,7 +80,6 @@ export function SettingsTab() {
     'company',
     'branches',
     'payroll',
-    'departments',
     'security',
     'system',
   ];
@@ -110,15 +108,6 @@ export function SettingsTab() {
   const [branchMsg, setBranchMsg] = useState('');
   const [branchErr, setBranchErr] = useState('');
   const [deleteBranchTarget, setDeleteBranchTarget] = useState<Branch | null>(null);
-
-  // Departments state
-  const [departments, setDepartments] = useState<Department[]>([]);
-  const [newDeptName, setNewDeptName] = useState('');
-  const [editingDeptId, setEditingDeptId] = useState<number | null>(null);
-  const [editingDeptName, setEditingDeptName] = useState('');
-  const [deptMsg, setDeptMsg] = useState('');
-  const [deptErr, setDeptErr] = useState('');
-  const [deleteDeptTarget, setDeleteDeptTarget] = useState<Department | null>(null);
 
   // Security state
   const [curPwd, setCurPwd] = useState('');
@@ -149,13 +138,6 @@ export function SettingsTab() {
     setBranches(res.branches);
   };
 
-  const loadDepartments = async () => {
-    const res = await apiFetch<{ departments: Department[] }>('/api/admin/departments', {
-      auth: true,
-    });
-    setDepartments(res.departments);
-  };
-
   const loadSystemInfo = async () => {
     try {
       const info = await apiFetch<SystemInfo>('/api/admin/system/info', { auth: true });
@@ -170,7 +152,6 @@ export function SettingsTab() {
       setSettings(d.settings)
     );
     loadBranches();
-    loadDepartments();
     loadSystemInfo();
   }, []);
 
@@ -185,63 +166,6 @@ export function SettingsTab() {
     });
     setSettings(res.settings);
     setSavedMsg('Settings saved successfully.');
-  };
-
-  const handleAddDepartment = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!newDeptName.trim()) return;
-    setDeptErr('');
-    setDeptMsg('');
-    try {
-      await apiFetch('/api/admin/departments', {
-        method: 'POST',
-        auth: true,
-        body: JSON.stringify({ name: newDeptName.trim() }),
-      });
-      setNewDeptName('');
-      setDeptMsg('Department added.');
-      await loadDepartments();
-    } catch (err) {
-      setDeptErr((err as Error).message);
-    }
-  };
-
-  const handleRenameDepartment = async (id: number) => {
-    if (!editingDeptName.trim()) return;
-    setDeptErr('');
-    setDeptMsg('');
-    try {
-      await apiFetch(`/api/admin/departments/${id}`, {
-        method: 'PUT',
-        auth: true,
-        body: JSON.stringify({ name: editingDeptName.trim() }),
-      });
-      setEditingDeptId(null);
-      setEditingDeptName('');
-      setDeptMsg('Department renamed and assigned employees updated.');
-      await loadDepartments();
-    } catch (err) {
-      setDeptErr((err as Error).message);
-    }
-  };
-
-  const handleDeleteDepartment = (dept: Department) => {
-    setDeptErr('');
-    setDeptMsg('');
-    setDeleteDeptTarget(dept);
-  };
-
-  const confirmDeleteDepartment = async () => {
-    if (!deleteDeptTarget) return;
-    const dept = deleteDeptTarget;
-    setDeleteDeptTarget(null);
-    try {
-      await apiFetch(`/api/admin/departments/${dept.id}`, { method: 'DELETE', auth: true });
-      setDeptMsg(`Deleted "${dept.name}".`);
-      await loadDepartments();
-    } catch (err) {
-      setDeptErr((err as Error).message);
-    }
   };
 
   const handlePasswordChange = async (e: FormEvent) => {
@@ -415,7 +339,6 @@ export function SettingsTab() {
     { id: 'company', label: 'Company', icon: Store },
     { id: 'branches', label: 'Branches', icon: Building2, badge: branches.length },
     { id: 'payroll', label: 'Payroll & Rules', icon: Banknote },
-    { id: 'departments', label: 'Departments', icon: Building2, badge: departments.length },
     { id: 'security', label: 'Security', icon: Shield },
     { id: 'system', label: 'System & Backup', icon: Server },
   ];
@@ -425,7 +348,7 @@ export function SettingsTab() {
       <div className="hris-page-header">
         <h2 className="text-xl font-bold tracking-tight text-[var(--ink)]">Settings</h2>
         <p className="text-sm text-[var(--ink-muted)]">
-          Manage company details, payroll rules, departments, and admin security
+          Manage company details, branches, payroll rules, and admin security
         </p>
       </div>
 
@@ -433,7 +356,7 @@ export function SettingsTab() {
       <div
         role="tablist"
         aria-label="Settings categories"
-        className="inline-flex flex-wrap gap-1 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-1"
+        className="grid w-full grid-cols-2 gap-1 rounded-xl border border-[var(--border)] bg-[var(--surface-subtle)] p-1 sm:inline-flex sm:w-auto sm:flex-wrap"
       >
         {tabs.map((t) => {
           const Icon = t.icon;
@@ -445,7 +368,7 @@ export function SettingsTab() {
               role="tab"
               aria-selected={active}
               onClick={() => switchSection(t.id)}
-              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
+              className={`inline-flex min-h-[44px] sm:min-h-0 items-center justify-center sm:justify-start gap-2 rounded-lg px-3 py-2 text-xs font-semibold transition ${
                 active
                   ? 'bg-[var(--surface)] text-[var(--ink)] shadow-xs ring-1 ring-[var(--border)]'
                   : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
@@ -1224,132 +1147,6 @@ export function SettingsTab() {
         </div>
       )}
 
-      {/* 3. DEPARTMENTS */}
-      {section === 'departments' && (
-        <div className="hris-panel space-y-4 p-6">
-          <div>
-            <h3 className="text-sm font-bold text-[var(--ink)]">Departments</h3>
-            <p className="text-xs text-[var(--ink-muted)]">
-              Add, rename (auto-updates assigned staff), or delete departments used across Employees, Schedules, and Payroll
-            </p>
-          </div>
-
-          {deptMsg && (
-            <NotificationBanner
-              variant="success"
-              message={deptMsg}
-              onDismiss={() => setDeptMsg('')}
-            />
-          )}
-          {deptErr && (
-            <NotificationBanner
-              variant="error"
-              message={deptErr}
-              onDismiss={() => setDeptErr('')}
-            />
-          )}
-
-          <form onSubmit={handleAddDepartment} className="flex gap-2">
-            <input
-              type="text"
-              required
-              value={newDeptName}
-              onChange={(e) => setNewDeptName(e.target.value)}
-              placeholder="New department name (e.g. Security, Marketing)"
-              className="hris-input flex-1 px-3 py-2 text-sm"
-            />
-            <button
-              type="submit"
-              className="hris-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs"
-            >
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              Add
-            </button>
-          </form>
-
-          <div className="divide-y divide-[var(--border)] rounded-lg border border-[var(--border)]">
-            {departments.map((dept) => {
-              const isEditing = editingDeptId === dept.id;
-              const count = dept.employee_count ?? 0;
-              return (
-                <div
-                  key={dept.id}
-                  className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-sm"
-                >
-                  {isEditing ? (
-                    <div className="flex flex-1 items-center gap-2">
-                      <input
-                        type="text"
-                        value={editingDeptName}
-                        onChange={(e) => setEditingDeptName(e.target.value)}
-                        autoFocus
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            handleRenameDepartment(dept.id);
-                          } else if (e.key === 'Escape') {
-                            setEditingDeptId(null);
-                          }
-                        }}
-                        className="hris-input flex-1 px-2.5 py-1.5 text-sm"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleRenameDepartment(dept.id)}
-                        aria-label="Save department name"
-                        className="rounded-lg border border-[var(--ok-border)] bg-[var(--ok-soft)] p-1.5 text-[var(--ok)] hover:brightness-95"
-                      >
-                        <Check className="h-4 w-4" aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setEditingDeptId(null)}
-                        aria-label="Cancel rename"
-                        className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-1.5 text-[var(--ink-muted)] hover:text-[var(--ink)]"
-                      >
-                        <X className="h-4 w-4" aria-hidden="true" />
-                      </button>
-                    </div>
-                  ) : (
-                    <>
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="font-semibold text-[var(--ink)] truncate">{dept.name}</span>
-                        <span className="rounded bg-[var(--surface-subtle)] px-2 py-0.5 font-mono text-[11px] text-[var(--ink-muted)]">
-                          {count} staff
-                        </span>
-                      </div>
-                      <div className="flex flex-none items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingDeptId(dept.id);
-                            setEditingDeptName(dept.name);
-                            setDeptErr('');
-                            setDeptMsg('');
-                          }}
-                          aria-label={`Rename ${dept.name}`}
-                          className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]"
-                        >
-                          <Edit2 className="h-4 w-4" aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteDepartment(dept)}
-                          aria-label={`Delete ${dept.name}`}
-                          className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
-                        >
-                          <Trash2 className="h-4 w-4" aria-hidden="true" />
-                        </button>
-                      </div>
-                    </>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
       {/* 4. SECURITY */}
       {section === 'security' && (
         <form onSubmit={handlePasswordChange} className="hris-panel space-y-4 p-6">
@@ -1624,7 +1421,7 @@ export function SettingsTab() {
                     <ul className="mt-1.5 list-disc space-y-1 pl-4 text-[var(--ink-secondary)]">
                       <li>Company profile &amp; logo</li>
                       <li>Payroll rules &amp; rates</li>
-                      <li>Departments &amp; shift presets</li>
+                      <li>Shift presets &amp; branches</li>
                       <li>PH holidays &amp; admin password</li>
                       <li>An automatic backup is saved first</li>
                     </ul>
@@ -1691,7 +1488,7 @@ export function SettingsTab() {
         open={confirmResetOpen}
         variant="danger"
         title="Clear All Staff & Attendance Data?"
-        message="This will remove all employees, DTR logs, requests, schedules, and payroll runs so you can start fresh. Your company settings, payroll rules, departments, holidays, and admin password will be kept, and a safety backup will be saved first."
+        message="This will remove all employees, DTR logs, requests, schedules, and payroll runs so you can start fresh. Your company settings, payroll rules, branches, holidays, and admin password will be kept, and a safety backup will be saved first."
         confirmLabel="Yes, Clear Data"
         loading={resetting}
         onConfirm={confirmResetDemo}
@@ -1706,20 +1503,6 @@ export function SettingsTab() {
         confirmLabel="Delete Branch"
         onConfirm={confirmDeleteBranch}
         onCancel={() => setDeleteBranchTarget(null)}
-      />
-
-      <ConfirmDialog
-        open={Boolean(deleteDeptTarget)}
-        variant="danger"
-        title="Delete Department?"
-        message={
-          deleteDeptTarget
-            ? `Delete department "${deleteDeptTarget.name}"? This cannot be undone.`
-            : ''
-        }
-        confirmLabel="Delete Department"
-        onConfirm={confirmDeleteDepartment}
-        onCancel={() => setDeleteDeptTarget(null)}
       />
     </div>
   );

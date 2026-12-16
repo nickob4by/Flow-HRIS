@@ -335,6 +335,18 @@ const MIGRATIONS: Migration[] = [
       ensureColumn('attendance_logs', 'time_out_photo', 'TEXT');
     },
   },
+  {
+    version: 12,
+    name: 'dole_annual_factor_and_undertime_review',
+    up: () => {
+      ensureColumn('employees', 'annual_factor', 'INTEGER');
+      ensureColumn('attendance_logs', 'overtime_night_diff_hours', 'REAL NOT NULL DEFAULT 0');
+      ensureColumn('attendance_logs', 'early_out_status', "TEXT NOT NULL DEFAULT 'unreviewed'");
+      ensureColumn('attendance_logs', 'undertime_leave_type', 'TEXT');
+      ensureColumn('attendance_logs', 'undertime_leave_hours', 'REAL NOT NULL DEFAULT 0');
+      ensureColumn('attendance_logs', 'hr_discipline_note', "TEXT NOT NULL DEFAULT ''");
+    },
+  },
 ];
 
 function runMigrations(): void {

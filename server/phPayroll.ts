@@ -10,7 +10,36 @@ import type {
   ShiftSchedule,
 } from './types.ts';
 
-const PAID_LEAVE_TYPES = new Set(['VL', 'SL', 'SIL']);
+const PAID_LEAVE_TYPES = new Set(['VL', 'SL', 'SIL', 'Solo Parent', 'Paternity']);
+
+export const DOLE_ANNUAL_FACTORS = [
+  { factor: 365, label: '365 — Monthly-paid (all days of the year)' },
+  { factor: 395, label: '395 — Daily-paid (works all days incl. rest & holidays)' },
+  { factor: 313, label: '313 — Daily-paid (6-day week, special days paid)' },
+  { factor: 305, label: '305 — Daily-paid (6-day week, special days unpaid)' },
+  { factor: 261, label: '261 — Daily-paid (5-day week, special days paid)' },
+  { factor: 253, label: '253 — Daily-paid (5-day week, special days unpaid)' },
+] as const;
+
+export function resolveAnnualFactor(
+  annualFactor: number | null | undefined
+): number | null {
+  const n = Number(annualFactor);
+  if (Number.isFinite(n) && n >= 100 && n <= 400) return n;
+  return null;
+}
+
+/** DOLE BWC Estimated Equivalent Monthly Rate: EEMR = (ADR × Annual Factor) / 12 */
+export function computeEemr(dailyRate: number, annualFactor: number): number {
+  if (dailyRate <= 0 || annualFactor <= 0) return 0;
+  return round2((dailyRate * annualFactor) / 12);
+}
+
+/** DOLE BWC Equivalent Daily Rate from Monthly Salary: ADR = (Monthly Basic × 12) / Annual Factor */
+export function computeEquivalentDailyRate(monthlySalary: number, annualFactor: number): number {
+  if (monthlySalary <= 0 || annualFactor <= 0) return 0;
+  return (monthlySalary * 12) / annualFactor;
+}
 
 function expandIsoDateRange(start: string, end: string): string[] {
   const startMs = Date.parse(`${start}T00:00:00Z`);
@@ -84,6 +113,7 @@ export interface ComputedAttendance {
   regular_hours: number;
   overtime_hours: number;
   night_diff_hours: number;
+  overtime_night_diff_hours: number;
   late_minutes: number;
   undertime_minutes: number;
   status: string;
@@ -107,6 +137,7 @@ export function computeAttendanceMetrics(
       regular_hours: 0,
       overtime_hours: 0,
       night_diff_hours: 0,
+      overtime_night_diff_hours: 0,
       late_minutes: 0,
       undertime_minutes: 0,
       status: 'Absent',
@@ -140,6 +171,7 @@ export function computeAttendanceMetrics(
       regular_hours: 0,
       overtime_hours: 0,
       night_diff_hours: 0,
+      overtime_night_diff_hours: 0,
       late_minutes: lateMinutes,
       undertime_minutes: 0,
       status,
@@ -159,13 +191,16 @@ export function computeAttendanceMetrics(
   const netWorkMins = Math.max(0, grossMins - breakMinutes);
   const stdMins = Math.round(settings.standard_hours_per_day * 60);
 
+  // DOLE Art. 84 / 113 / 116: No minimum-hour threshold; pay exact actual time rendered.
   const regularHours = round2(Math.min(netWorkMins, stdMins) / 60);
   // Only full completed overtime hours are counted (e.g. 55m = 0h, 1h 45m = 1h)
   const overtimeHours = Math.floor(Math.max(0, netWorkMins - stdMins) / 60);
-  const undertimeMinutes =
-    timeOutMs < schedEndMs && netWorkMins < stdMins
-      ? Math.max(0, stdMins - netWorkMins - lateMinutes)
-      : 0;
+
+  // Strict DOLE pro-rata invariant: combined late + undertime can NEVER exceed actual unworked minutes
+  // (stdMins - netWorkMins), preventing forfeiture of earned partial-day hours (e.g. 0.2h worked).
+  const unworkedMins = Math.max(0, stdMins - netWorkMins);
+  const effectiveLateMinutes = Math.min(lateMinutes, unworkedMins);
+  const undertimeMinutes = Math.max(0, unworkedMins - effectiveLateMinutes);
 
   const nightDiffHours = computeNightDiffHours(
     workDate,
@@ -175,14 +210,32 @@ export function computeAttendanceMetrics(
     breakInMs
   );
 
-  const status = lateMinutes > 0 ? 'Late' : 'Present';
+  let overtimeNightDiffHours = 0;
+  if (overtimeHours > 0 && timeOutMs > timeInMs) {
+    // Determine when the OT portion begins (after stdMins of net work)
+    const rawStdBoundaryMs = timeInMs + stdMins * 60000;
+    const breakBeforeBoundary =
+      breakOutMs && breakInMs && breakInMs > breakOutMs && breakOutMs < rawStdBoundaryMs
+        ? breakMinutes
+        : !breakOutMs && breakMinutes > 0
+          ? breakMinutes
+          : 0;
+    const otStartMs = Math.min(timeOutMs, timeInMs + (stdMins + breakBeforeBoundary) * 60000);
+    overtimeNightDiffHours = Math.min(
+      nightDiffHours,
+      computeNightDiffHours(workDate, otStartMs, timeOutMs, breakOutMs, breakInMs)
+    );
+  }
+
+  const status = effectiveLateMinutes > 0 ? 'Late' : 'Present';
 
   return {
     break_minutes: breakMinutes,
     regular_hours: regularHours,
     overtime_hours: overtimeHours,
     night_diff_hours: nightDiffHours,
-    late_minutes: lateMinutes,
+    overtime_night_diff_hours: overtimeNightDiffHours,
+    late_minutes: effectiveLateMinutes,
     undertime_minutes: undertimeMinutes,
     status,
   };
@@ -324,7 +377,8 @@ export function computeCutoffStatutory(
   baseRate: number,
   restDaysPerWeek: number | null | undefined,
   settings: Pick<CompanySettings, 'pay_frequency' | 'working_days_per_month'>,
-  payFrequencyOverride?: PayFrequency
+  payFrequencyOverride?: PayFrequency,
+  annualFactorOverride?: number | null
 ): CutoffStatutoryBreakdown {
   const workDaysPerMonth =
     restDaysPerWeek === 2
@@ -332,8 +386,13 @@ export function computeCutoffStatutory(
       : restDaysPerWeek === 1
         ? 26
         : settings.working_days_per_month || 22;
+  const resolvedFactor = resolveAnnualFactor(annualFactorOverride);
   const estimatedMonthlyBasic =
-    payBasis === 'monthly' ? baseRate : baseRate * workDaysPerMonth;
+    payBasis === 'monthly'
+      ? baseRate
+      : resolvedFactor
+        ? computeEemr(baseRate, resolvedFactor)
+        : baseRate * workDaysPerMonth;
   const frequency = payFrequencyOverride ?? settings.pay_frequency;
   const periodDivisor = frequency === 'weekly' ? 4 : frequency === 'monthly' ? 1 : 2;
 
@@ -511,6 +570,59 @@ export function applyPayrollItemAdjustments(
   };
 }
 
+export interface DoleDayMultipliers {
+  /** Total multiplier for first 8 hours worked (day): 1.00, 1.30, 1.50, 2.00, or 2.60 */
+  baseMult: number;
+  /** Total multiplier for overtime hours (day): 1.25, 1.69, 1.95, 2.60, or 3.38 */
+  otMult: number;
+  /** Additional NSD rate applied on regular night hours (baseMult × nsdRate) */
+  regNsdAddon: number;
+  /** Additional NSD rate applied on overtime night hours (otMult × nsdRate) */
+  otNsdAddon: number;
+}
+
+/**
+ * DOLE Labor Code Articles 86, 87, 93, and 94 multiplicative premium matrix.
+ */
+export function getDoleDayMultipliers(
+  holiday: Pick<Holiday, 'holiday_type'> | undefined,
+  isRestDay: boolean,
+  settings: Pick<
+    CompanySettings,
+    'overtime_multiplier' | 'night_diff_rate' | 'regular_holiday_multiplier' | 'special_holiday_multiplier'
+  >
+): DoleDayMultipliers {
+  const ordOt = settings.overtime_multiplier || 1.25;
+  const nsdRate = settings.night_diff_rate ?? 0.1;
+  const regHol = settings.regular_holiday_multiplier || 2.0;
+  const specHol = settings.special_holiday_multiplier || 1.3;
+
+  let baseMult = 1.0;
+  let otMult = ordOt;
+
+  if (holiday && isRestDay) {
+    // Regular Holiday on Rest Day = 260% (OT = 260% × 130% = 338%)
+    // Special Non-Working Day on Rest Day = 150% (OT = 150% × 130% = 195%)
+    baseMult = holiday.holiday_type === 'regular' ? regHol * 1.3 : specHol + 0.2;
+    otMult = baseMult * 1.3;
+  } else if (holiday) {
+    // Regular Holiday = 200% (OT = 260%); Special Non-Working Day = 130% (OT = 169%)
+    baseMult = holiday.holiday_type === 'regular' ? regHol : specHol;
+    otMult = baseMult * 1.3;
+  } else if (isRestDay) {
+    // Scheduled Rest Day = 130% (OT = 130% × 130% = 169%)
+    baseMult = 1.3;
+    otMult = baseMult * 1.3;
+  }
+
+  return {
+    baseMult,
+    otMult,
+    regNsdAddon: baseMult * nsdRate,
+    otNsdAddon: otMult * nsdRate,
+  };
+}
+
 export function computeEmployeePayroll(
   employee: Employee,
   logs: AttendanceLog[],
@@ -546,17 +658,39 @@ export function computeEmployeePayroll(
         ? 26
         : settings.working_days_per_month || 22;
 
-  // Derive daily & hourly rates
+  // Derive daily & hourly rates (uses DOLE BWC Annual Factor when configured on the employee)
+  const resolvedFactor = resolveAnnualFactor(employee.annual_factor);
   const dailyRate =
     employee.pay_basis === 'daily'
       ? employee.base_rate
-      : employee.base_rate / workDaysPerMonth;
+      : resolvedFactor
+        ? computeEquivalentDailyRate(employee.base_rate, resolvedFactor)
+        : employee.base_rate / workDaysPerMonth;
   const hourlyRate = dailyRate / stdHours;
   const minuteRate = hourlyRate / 60;
   const estimatedMonthlyBasic =
     employee.pay_basis === 'monthly'
       ? employee.base_rate
-      : employee.base_rate * workDaysPerMonth;
+      : resolvedFactor
+        ? computeEemr(employee.base_rate, resolvedFactor)
+        : employee.base_rate * workDaysPerMonth;
+
+  // Build map of approved paid leave dates so partial-day worked logs can also be covered
+  const approvedPaidLeaveDates = new Set<string>();
+  const todayPht = toPhtDate();
+  const effectiveEnd = period
+    ? period.end < todayPht
+      ? period.end
+      : todayPht
+    : todayPht;
+  for (const leave of approvedLeaves) {
+    if (leave.status !== 'approved' || !PAID_LEAVE_TYPES.has(leave.leave_type)) continue;
+    const rangeStart = period && leave.start_date < period.start ? period.start : leave.start_date;
+    const rangeEnd = leave.end_date > effectiveEnd ? effectiveEnd : leave.end_date;
+    for (const d of expandIsoDateRange(rangeStart, rangeEnd)) {
+      approvedPaidLeaveDates.add(d);
+    }
+  }
 
   let daysWorked = 0;
   let regularHours = 0;
@@ -564,7 +698,11 @@ export function computeEmployeePayroll(
   let nightDiffHours = 0;
   let lateMinutes = 0;
   let undertimeMinutes = 0;
+  let coveredUndertimeHours = 0;
+  let coveredUndertimeMins = 0;
   let holidayPay = 0;
+  let overtimePayRaw = 0;
+  let nightDiffPayRaw = 0;
   const workedDates = new Set<string>();
 
   for (const log of logs) {
@@ -572,36 +710,62 @@ export function computeEmployeePayroll(
     daysWorked += 1;
     workedDates.add(log.work_date);
     regularHours += log.regular_hours;
+
+    // DOLE Art. 88: Undertime on one day NEVER offsets overtime rendered on another day.
     const paidOtForDay = settings.require_approved_ot
       ? Math.min(log.overtime_hours, approvedOtByDate.get(log.work_date) ?? 0)
       : log.overtime_hours;
     overtimeHours += round2(paidOtForDay);
     nightDiffHours += log.night_diff_hours;
-    lateMinutes += log.late_minutes;
-    undertimeMinutes += log.undertime_minutes;
+
+    // Enforce DOLE pro-rata invariant even on historical logs: daily late + UT cannot exceed unworked mins
+    const stdMinsForDay = Math.round(stdHours * 60);
+    const workedMinsForDay = Math.round(log.regular_hours * 60);
+    const maxUnworkedMins = Math.max(0, stdMinsForDay - workedMinsForDay);
+    const dayLateMins = Math.min(log.late_minutes, maxUnworkedMins);
+    const dayUtMins = Math.min(log.undertime_minutes, Math.max(0, maxUnworkedMins - dayLateMins));
+    lateMinutes += dayLateMins;
+    undertimeMinutes += dayUtMins;
+
+    // Optional paid leave credit coverage for undertime hours (VL / SL / SIL)
+    const maxCoverableHours = Math.max(0, stdHours - log.regular_hours);
+    let dayCoveredHours = 0;
+    if (
+      log.undertime_leave_type &&
+      PAID_LEAVE_TYPES.has(log.undertime_leave_type) &&
+      (log.undertime_leave_hours ?? 0) > 0
+    ) {
+      dayCoveredHours = Math.min(Number(log.undertime_leave_hours) || 0, maxCoverableHours);
+    } else if (approvedPaidLeaveDates.has(log.work_date) && maxCoverableHours > 0) {
+      dayCoveredHours = maxCoverableHours;
+    }
+    if (dayCoveredHours > 0) {
+      coveredUndertimeHours += dayCoveredHours;
+      coveredUndertimeMins += Math.min(dayUtMins + dayLateMins, Math.round(dayCoveredHours * 60));
+    }
 
     const holiday = holidayByDate.get(log.work_date);
     const sched = scheduleByDate.get(log.work_date);
     const isRestDay = Boolean(sched && sched.is_rest_day);
-    if (holiday && isRestDay) {
-      // DOLE Labor Code stacked premiums for Holiday falling on a Rest Day:
-      // Regular Holiday + Rest Day = 260% total (+160% premium)
-      // Special Non-Working Holiday + Rest Day = 150% total (+50% premium)
-      const stackedPremium =
-        holiday.holiday_type === 'regular'
-          ? Math.max(0, settings.regular_holiday_multiplier * 1.3 - 1)
-          : Math.max(0, settings.special_holiday_multiplier + 0.2 - 1);
-      holidayPay += log.regular_hours * hourlyRate * stackedPremium;
-    } else if (holiday) {
-      // Additional premium on top of base 100% regular pay
-      const premiumFactor =
-        holiday.holiday_type === 'regular'
-          ? Math.max(0, settings.regular_holiday_multiplier - 1)
-          : Math.max(0, settings.special_holiday_multiplier - 1);
-      holidayPay += log.regular_hours * hourlyRate * premiumFactor;
-    } else if (isRestDay) {
-      // DOLE Labor Code: +30% premium (130% total) for working on a scheduled Rest Day
-      holidayPay += log.regular_hours * hourlyRate * 0.3;
+    const mult = getDoleDayMultipliers(holiday, isRestDay, settings);
+
+    // First 8 hours holiday / rest-day premium above 100% base
+    if (mult.baseMult > 1) {
+      holidayPay += log.regular_hours * hourlyRate * (mult.baseMult - 1);
+    }
+    // Multiplicative OT pay (125%, 169%, 195%, 260%, or 338%)
+    if (paidOtForDay > 0) {
+      overtimePayRaw += paidOtForDay * hourlyRate * mult.otMult;
+    }
+    // Multiplicative Night Shift Differential (regular NSD × baseMult + OT NSD × otMult)
+    if (log.night_diff_hours > 0) {
+      const rawOtNd = Math.min(log.night_diff_hours, Math.max(0, Number(log.overtime_night_diff_hours) || 0));
+      const regNd = Math.max(0, log.night_diff_hours - rawOtNd);
+      const paidOtNd =
+        log.overtime_hours > 0 ? Math.min(rawOtNd, paidOtForDay) : 0;
+      nightDiffPayRaw +=
+        regNd * hourlyRate * mult.regNsdAddon +
+        paidOtNd * hourlyRate * mult.otNsdAddon;
     }
   }
 
@@ -613,28 +777,16 @@ export function computeEmployeePayroll(
         ? 1
         : 2;
 
-  // Never count future dates (after today PHT) as absences or unworked holidays during mid-cutoff previews
-  const todayPht = toPhtDate();
-  const effectiveEnd = period
-    ? period.end < todayPht
-      ? period.end
-      : todayPht
-    : todayPht;
-
-  // Compute Approved Paid Leave days (VL / SL / SIL) falling inside this cutoff up to effectiveEnd
+  // Compute Approved Paid Leave whole days (VL / SL / SIL / Solo Parent / Paternity) on unworked dates
   const paidLeaveDates = new Set<string>();
-  for (const leave of approvedLeaves) {
-    if (leave.status !== 'approved' || !PAID_LEAVE_TYPES.has(leave.leave_type)) continue;
-    const rangeStart = period && leave.start_date < period.start ? period.start : leave.start_date;
-    const rangeEnd = leave.end_date > effectiveEnd ? effectiveEnd : leave.end_date;
-    for (const d of expandIsoDateRange(rangeStart, rangeEnd)) {
-      if (workedDates.has(d)) continue;
-      if (scheduleByDate.get(d)?.is_rest_day) continue;
-      if (holidayByDate.get(d)?.holiday_type === 'regular') continue;
-      paidLeaveDates.add(d);
-    }
+  for (const d of approvedPaidLeaveDates) {
+    if (workedDates.has(d)) continue;
+    if (scheduleByDate.get(d)?.is_rest_day) continue;
+    if (holidayByDate.get(d)?.holiday_type === 'regular') continue;
+    paidLeaveDates.add(d);
   }
-  const paidLeaveDays = paidLeaveDates.size;
+  const paidLeaveWholeDays = paidLeaveDates.size;
+  const paidLeaveDays = round2(paidLeaveWholeDays + coveredUndertimeHours / stdHours);
 
   // Unworked Regular Holidays that have already occurred up to effectiveEnd
   const unworkedRegularHolidays = holidays.filter(
@@ -669,7 +821,7 @@ export function computeEmployeePayroll(
     expectedWorkdays = fullPeriodWorkdays;
   }
 
-  const effectivePaidDays = daysWorked + paidLeaveDays;
+  const effectivePaidDays = daysWorked + paidLeaveWholeDays;
 
   // DOLE 100% Unworked Regular Holiday pay for Daily-Rated employees:
   // Eligible ONLY if hired on or before the holiday AND present (or on approved paid leave)
@@ -705,16 +857,16 @@ export function computeEmployeePayroll(
   }
 
   // Base Pay:
-  // - Daily-rated: actual regular hours worked + approved paid leave days
+  // - Daily-rated: actual regular hours worked + leave-covered undertime hours + whole paid leave days
   // - Monthly-rated: fixed cutoff salary (0 if completely absent with no paid leave)
   const basicPay =
     effectivePaidDays === 0
       ? 0
       : employee.pay_basis === 'daily'
-        ? round2(regularHours * hourlyRate + paidLeaveDays * dailyRate)
+        ? round2((regularHours + coveredUndertimeHours) * hourlyRate + paidLeaveWholeDays * dailyRate)
         : round2(employee.base_rate / periodDivisor);
 
-  // Monthly-rated unexcused absence (LWOP) + late/undertime deduction
+  // Monthly-rated unexcused absence (LWOP) + uncovered late/undertime deduction
   let absentDays = 0;
   let lateUndertimeDeduction = 0;
   if (employee.pay_basis === 'monthly' && effectivePaidDays > 0) {
@@ -726,14 +878,15 @@ export function computeEmployeePayroll(
               holidayByDate.get(d)?.holiday_type !== 'regular'
           ).length
         : daysWorked;
-    absentDays = Math.max(0, expectedWorkdays - (regularWorkedDays + paidLeaveDays));
+    absentDays = Math.max(0, expectedWorkdays - (regularWorkedDays + paidLeaveWholeDays));
     const absenceDeduction = absentDays * dailyRate;
-    const lateUtOnly = (lateMinutes + undertimeMinutes) * minuteRate;
+    const uncoveredLateUtMins = Math.max(0, lateMinutes + undertimeMinutes - coveredUndertimeMins);
+    const lateUtOnly = uncoveredLateUtMins * minuteRate;
     lateUndertimeDeduction = round2(Math.min(basicPay, absenceDeduction + lateUtOnly));
   }
 
-  const overtimePay = round2(overtimeHours * hourlyRate * settings.overtime_multiplier);
-  const nightDiffPay = round2(nightDiffHours * hourlyRate * settings.night_diff_rate);
+  const overtimePay = round2(overtimePayRaw);
+  const nightDiffPay = round2(nightDiffPayRaw);
   const roundedHolidayPay = round2(holidayPay);
 
   // Prorate cutoff allowance based on attendance (worked + approved paid leave vs expected workdays)
@@ -791,7 +944,7 @@ export function computeEmployeePayroll(
     employee_id: employee.id,
     employee_name: employee.full_name,
     employee_code: employee.employee_code,
-    department: employee.department,
+    department: employee.department ?? '',
     position: employee.position,
     pay_basis: employee.pay_basis,
     base_rate: employee.base_rate,
@@ -838,4 +991,113 @@ export function computeEmployeePayroll(
 
 export function round2(n: number): number {
   return Math.round((n + Math.sign(n) * Number.EPSILON) * 100) / 100;
+}
+
+// --- DOLE STATUTORY LEAVES & POST-EMPLOYMENT / FINAL PAY FORMULAS ---
+
+/** Round years of service under DOLE rule: a fraction of at least 6 months = 1 whole year. */
+export function roundServiceYearsDole(years: number, remainingMonths = 0): number {
+  const wholeYears = Math.max(0, Math.floor(years));
+  const extraMonths = Math.max(0, remainingMonths);
+  return wholeYears + (extraMonths >= 6 ? 1 : 0);
+}
+
+/** Art. 95 SIL Cash Conversion: ADR × Unused SIL Days (or pro-rated (monthsWorked/12) × 5 × ADR). */
+export function computeSilCashConversion(
+  dailyRate: number,
+  unusedSilDays: number,
+  monthsWorkedForProration?: number
+): number {
+  if (dailyRate <= 0) return 0;
+  if (typeof monthsWorkedForProration === 'number' && Number.isFinite(monthsWorkedForProration)) {
+    const clampedMonths = Math.max(0, Math.min(12, monthsWorkedForProration));
+    return round2((clampedMonths / 12) * 5 * dailyRate);
+  }
+  return round2(Math.max(0, unusedSilDays) * dailyRate);
+}
+
+/** R.A. 11210 Expanded Maternity Leave Salary Differential: Full Pay (105 days) - SSS Maternity Benefit. */
+export function computeMaternitySalaryDifferential(
+  dailyRate: number,
+  sssMaternityBenefit: number,
+  leaveDays = 105
+): { fullPay: number; sssBenefit: number; salaryDifferential: number } {
+  const fullPay = round2(Math.max(0, dailyRate) * Math.max(0, leaveDays));
+  const sssBenefit = round2(Math.max(0, sssMaternityBenefit));
+  return {
+    fullPay,
+    sssBenefit,
+    salaryDifferential: round2(Math.max(0, fullPay - sssBenefit)),
+  };
+}
+
+export type SeparationCause = 'redundancy_or_lsd' | 'retrenchment_closure_disease';
+
+/**
+ * Art. 298 & 299 Separation Pay for Authorized Causes:
+ * - Redundancy / Labor-saving devices: max(1 month, Monthly Salary × credited years)
+ * - Retrenchment / Closure (not serious losses) / Disease: max(1 month, 0.5 × Monthly Salary × credited years)
+ */
+export function computeSeparationPay(
+  latestMonthlySalary: number,
+  yearsOfService: number,
+  remainingMonths: number,
+  cause: SeparationCause
+): { creditedYears: number; amount: number } {
+  const monthly = Math.max(0, latestMonthlySalary);
+  const creditedYears = roundServiceYearsDole(yearsOfService, remainingMonths);
+  const multiplier = cause === 'redundancy_or_lsd' ? 1 : 0.5;
+  const computed = monthly * multiplier * creditedYears;
+  return {
+    creditedYears,
+    amount: monthly > 0 ? round2(Math.max(monthly, computed)) : 0,
+  };
+}
+
+/**
+ * Art. 302 / R.A. 7641 Minimum Retirement Pay:
+ * Latest ADR × 22.5 days × credited years (15d basic + 5d SIL + 2.5d 13th-month).
+ */
+export function computeRetirementPay(
+  latestDailyRate: number,
+  yearsOfService: number,
+  remainingMonths = 0
+): {
+  creditedYears: number;
+  basicComponent: number;
+  silComponent: number;
+  thirteenthMonthComponent: number;
+  total: number;
+} {
+  const adr = Math.max(0, latestDailyRate);
+  const creditedYears = roundServiceYearsDole(yearsOfService, remainingMonths);
+  const basicComponent = round2(adr * 15 * creditedYears);
+  const silComponent = round2(adr * 5 * creditedYears);
+  const thirteenthMonthComponent = round2(adr * 2.5 * creditedYears);
+  const total = round2(adr * 22.5 * creditedYears);
+  return {
+    creditedYears,
+    basicComponent,
+    silComponent,
+    thirteenthMonthComponent,
+    total,
+  };
+}
+
+/** DOLE Labor Advisory No. 06-20 Final Pay (must be released within 30 calendar days). */
+export function computeFinalPay(input: {
+  unpaidEarnedWages: number;
+  proratedThirteenthMonth: number;
+  silCashConversion: number;
+  separationOrRetirementPay: number;
+  authorizedDeductions: number;
+}): { grossFinalPay: number; netFinalPay: number } {
+  const grossFinalPay = round2(
+    Math.max(0, input.unpaidEarnedWages) +
+      Math.max(0, input.proratedThirteenthMonth) +
+      Math.max(0, input.silCashConversion) +
+      Math.max(0, input.separationOrRetirementPay)
+  );
+  const netFinalPay = round2(Math.max(0, grossFinalPay - Math.max(0, input.authorizedDeductions)));
+  return { grossFinalPay, netFinalPay };
 }

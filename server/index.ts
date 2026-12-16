@@ -21,6 +21,7 @@ import {
   computeAttendanceMetrics,
   computeEmployeePayroll,
   normalizeOtherDeductions,
+  resolveAnnualFactor,
   round2,
   toPhtDate,
 } from './phPayroll.ts';
@@ -630,7 +631,7 @@ app.post('/api/kiosk/leave', (req: Request, res: Response) => {
   const emp = authenticateKioskEmployee(req, res, employee_id, pin);
   if (!emp) return;
 
-  const allowedLeaveTypes = ['VL', 'SL', 'SIL', 'Emergency', 'Unpaid'];
+  const allowedLeaveTypes = ['VL', 'SL', 'SIL', 'Solo Parent', 'Paternity', 'Emergency', 'Unpaid'];
   const startMs = start_date ? Date.parse(`${start_date}T00:00:00Z`) : Number.NaN;
   const endMs = end_date ? Date.parse(`${end_date}T00:00:00Z`) : Number.NaN;
   const computedDays =
@@ -968,7 +969,7 @@ app.post('/api/kiosk/requests/update', (req: Request, res: Response) => {
       return;
     }
 
-    const allowedLeaveTypes = ['VL', 'SL', 'SIL', 'Emergency', 'Unpaid'];
+    const allowedLeaveTypes = ['VL', 'SL', 'SIL', 'Solo Parent', 'Paternity', 'Emergency', 'Unpaid'];
     const startMs = start_date ? Date.parse(`${start_date}T00:00:00Z`) : Number.NaN;
     const endMs = end_date ? Date.parse(`${end_date}T00:00:00Z`) : Number.NaN;
     const computedDays =
@@ -1272,6 +1273,120 @@ app.post('/api/kiosk/change-pin', (req: Request, res: Response) => {
   res.json({ message: 'Your 4-digit kiosk PIN has been updated.' });
 });
 
+app.post('/api/kiosk/payslips', (req: Request, res: Response) => {
+  const { employee_id, pin } = req.body as {
+    employee_id?: number;
+    pin?: string;
+  };
+  const emp = authenticateKioskEmployee(req, res, employee_id, pin);
+  if (!emp) return;
+
+  const settings = getSettings();
+  const rows = db
+    .prepare(
+      `
+      SELECT
+        pi.id, pi.payroll_run_id, pi.employee_id, pi.employee_name, pi.employee_code,
+        pi.department, pi.position, pi.pay_basis, pi.base_rate,
+        pi.days_worked, pi.absent_days, pi.paid_leave_days,
+        pi.regular_hours, pi.overtime_hours, pi.night_diff_hours,
+        pi.late_minutes, pi.undertime_minutes,
+        pi.basic_pay, pi.overtime_pay, pi.night_diff_pay, pi.holiday_pay,
+        pi.allowance_pay, pi.cash_incentive, pi.late_undertime_deduction, pi.gross_pay,
+        pi.sss_ee, pi.philhealth_ee, pi.pagibig_ee, pi.withholding_tax, pi.constant_deductions,
+        pi.sss_loan, pi.pagibig_loan, pi.cash_borrow, pi.cash_advance,
+        pi.other_deductions, pi.non_constant_deductions,
+        pi.total_deductions, pi.net_pay, pi.adjustment_notes,
+        pr.branch_id AS run_branch_id,
+        pr.period_start AS run_period_start,
+        pr.period_end AS run_period_end,
+        pr.pay_date AS run_pay_date,
+        pr.pay_frequency AS run_pay_frequency,
+        pr.status AS run_status,
+        b.name AS branch_name,
+        b.business_name AS branch_business_name,
+        b.address AS branch_address
+      FROM payroll_items pi
+      INNER JOIN payroll_runs pr ON pr.id = pi.payroll_run_id
+      LEFT JOIN branches b ON b.id = pr.branch_id
+      WHERE pi.employee_id = ? AND pr.status = 'finalized'
+      ORDER BY pr.period_end DESC, pr.id DESC
+      LIMIT 24
+      `
+    )
+    .all(emp.id) as Array<Record<string, unknown>>;
+
+  const payslips = rows.map((r) => ({
+    run: {
+      id: Number(r.payroll_run_id),
+      branch_id: r.run_branch_id != null ? Number(r.run_branch_id) : null,
+      branch_name: String(r.branch_name ?? ''),
+      business_name: String(r.branch_business_name ?? ''),
+      period_start: String(r.run_period_start ?? ''),
+      period_end: String(r.run_period_end ?? ''),
+      pay_date: String(r.run_pay_date ?? ''),
+      pay_frequency: String(r.run_pay_frequency ?? 'semi-monthly'),
+      status: 'finalized' as const,
+    },
+    branch:
+      r.run_branch_id != null
+        ? {
+            id: Number(r.run_branch_id),
+            name: String(r.branch_name ?? ''),
+            business_name: String(r.branch_business_name ?? ''),
+            address: String(r.branch_address ?? ''),
+          }
+        : null,
+    item: {
+      id: Number(r.id),
+      payroll_run_id: Number(r.payroll_run_id),
+      employee_id: Number(r.employee_id),
+      employee_name: String(r.employee_name ?? ''),
+      employee_code: String(r.employee_code ?? ''),
+      department: String(r.department ?? ''),
+      position: String(r.position ?? ''),
+      pay_basis: String(r.pay_basis ?? 'daily'),
+      base_rate: Number(r.base_rate ?? 0),
+      days_worked: Number(r.days_worked ?? 0),
+      absent_days: Number(r.absent_days ?? 0),
+      paid_leave_days: Number(r.paid_leave_days ?? 0),
+      regular_hours: Number(r.regular_hours ?? 0),
+      overtime_hours: Number(r.overtime_hours ?? 0),
+      night_diff_hours: Number(r.night_diff_hours ?? 0),
+      late_minutes: Number(r.late_minutes ?? 0),
+      undertime_minutes: Number(r.undertime_minutes ?? 0),
+      basic_pay: Number(r.basic_pay ?? 0),
+      overtime_pay: Number(r.overtime_pay ?? 0),
+      night_diff_pay: Number(r.night_diff_pay ?? 0),
+      holiday_pay: Number(r.holiday_pay ?? 0),
+      allowance_pay: Number(r.allowance_pay ?? 0),
+      cash_incentive: Number(r.cash_incentive ?? 0),
+      late_undertime_deduction: Number(r.late_undertime_deduction ?? 0),
+      gross_pay: Number(r.gross_pay ?? 0),
+      sss_ee: Number(r.sss_ee ?? 0),
+      philhealth_ee: Number(r.philhealth_ee ?? 0),
+      pagibig_ee: Number(r.pagibig_ee ?? 0),
+      withholding_tax: Number(r.withholding_tax ?? 0),
+      constant_deductions: Number(r.constant_deductions ?? 0),
+      sss_loan: Number(r.sss_loan ?? 0),
+      pagibig_loan: Number(r.pagibig_loan ?? 0),
+      cash_borrow: Number(r.cash_borrow ?? 0),
+      cash_advance: Number(r.cash_advance ?? 0),
+      other_deductions: normalizeOtherDeductions(r.other_deductions),
+      non_constant_deductions: Number(r.non_constant_deductions ?? 0),
+      total_deductions: Number(r.total_deductions ?? 0),
+      net_pay: Number(r.net_pay ?? 0),
+      adjustment_notes: String(r.adjustment_notes ?? ''),
+    },
+  }));
+
+  res.json({
+    company_name: settings.company_name,
+    company_address: settings.company_address,
+    payslips,
+  });
+});
+
 // ============================================================================
 // ADMIN AUTHENTICATION
 // ============================================================================
@@ -1502,7 +1617,7 @@ app.get('/api/admin/dashboard', requireAdmin, (req: AuthedRequest, res: Response
     filterBranchId
       ? db
           .prepare(
-            `SELECT a.*, e.full_name as employee_name, e.department, e.branch_id
+            `SELECT a.*, e.full_name as employee_name, e.department, e.position, e.branch_id
              FROM attendance_logs a
              JOIN employees e ON e.id = a.employee_id
              WHERE e.branch_id = ? AND (a.work_date >= ? OR (a.work_date < ? AND a.time_out IS NULL))
@@ -1511,7 +1626,7 @@ app.get('/api/admin/dashboard', requireAdmin, (req: AuthedRequest, res: Response
           .all(filterBranchId, cutoffStart, today)
       : db
           .prepare(
-            `SELECT a.*, e.full_name as employee_name, e.department, e.branch_id
+            `SELECT a.*, e.full_name as employee_name, e.department, e.position, e.branch_id
              FROM attendance_logs a
              JOIN employees e ON e.id = a.employee_id
              WHERE a.work_date >= ? OR (a.work_date < ? AND a.time_out IS NULL)
@@ -1741,8 +1856,8 @@ app.get('/api/admin/employees', requireAdmin, (_req: AuthedRequest, res: Respons
 
 app.post('/api/admin/employees', requireAdmin, (req: AuthedRequest, res: Response) => {
   const b = req.body as Partial<Employee>;
-  if (!b.employee_code || !b.full_name || !b.department || !b.position || !b.base_rate || !b.kiosk_pin) {
-    res.status(400).json({ error: 'Code, Name, Department, Position, Base Rate, and 4-digit PIN are required.' });
+  if (!b.employee_code || !b.full_name || !b.position || !b.base_rate || !b.kiosk_pin) {
+    res.status(400).json({ error: 'Code, Name, Position, Base Rate, and 4-digit PIN are required.' });
     return;
   }
   if (!/^\d{4}$/.test(String(b.kiosk_pin).trim())) {
@@ -1767,18 +1882,18 @@ app.post('/api/admin/employees', requireAdmin, (req: AuthedRequest, res: Respons
         `
         INSERT INTO employees (
           employee_code, full_name, branch_id, department, position, employment_status,
-          hire_date, pay_basis, base_rate, allowance_per_cutoff, rest_days_per_week,
+          hire_date, pay_basis, base_rate, allowance_per_cutoff, rest_days_per_week, annual_factor,
           shift_start, shift_end, sss_no, philhealth_no, pagibig_no,
           has_sss, has_philhealth, has_pagibig, tin_no,
           email, phone, vl_credits, sl_credits, sil_credits, kiosk_pin, is_active
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `
       )
       .run(
         b.employee_code.trim(),
         b.full_name.trim(),
         resolvedBranchId,
-        b.department.trim(),
+        b.department?.trim() ?? '',
         b.position.trim(),
         b.employment_status ?? 'Regular',
         b.hire_date ?? toPhtDate(),
@@ -1786,6 +1901,7 @@ app.post('/api/admin/employees', requireAdmin, (req: AuthedRequest, res: Respons
         Number(b.base_rate),
         Number(b.allowance_per_cutoff ?? 0),
         Number(b.rest_days_per_week) === 2 ? 2 : 1,
+        resolveAnnualFactor(b.annual_factor),
         b.shift_start ?? '09:00',
         b.shift_end ?? '18:00',
         b.sss_no ?? '',
@@ -1850,7 +1966,7 @@ app.put('/api/admin/employees/:id', requireAdmin, (req: AuthedRequest, res: Resp
       UPDATE employees SET
         employee_code = ?, full_name = ?, branch_id = ?, department = ?, position = ?,
         employment_status = ?, hire_date = ?, pay_basis = ?, base_rate = ?,
-        allowance_per_cutoff = ?, rest_days_per_week = ?, shift_start = ?, shift_end = ?,
+        allowance_per_cutoff = ?, rest_days_per_week = ?, annual_factor = ?, shift_start = ?, shift_end = ?,
         sss_no = ?, philhealth_no = ?, pagibig_no = ?,
         has_sss = ?, has_philhealth = ?, has_pagibig = ?, tin_no = ?,
         email = ?, phone = ?, vl_credits = ?, sl_credits = ?, sil_credits = ?,
@@ -1869,6 +1985,7 @@ app.put('/api/admin/employees/:id', requireAdmin, (req: AuthedRequest, res: Resp
       Number(b.base_rate ?? 0),
       Number(b.allowance_per_cutoff ?? 0),
       Number(b.rest_days_per_week) === 2 ? 2 : 1,
+      resolveAnnualFactor(b.annual_factor),
       b.shift_start ?? '09:00',
       b.shift_end ?? '18:00',
       b.sss_no ?? '',
@@ -2020,6 +2137,114 @@ app.get('/api/admin/punch-photo', requireAdmin, async (req: AuthedRequest, res: 
   res.send(item.data);
 });
 
+app.put('/api/admin/attendance/:id/undertime', requireAdmin, (req: AuthedRequest, res: Response) => {
+  const id = Number(req.params.id);
+  const log = db.prepare('SELECT * FROM attendance_logs WHERE id = ?').get(id) as
+    | AttendanceLog
+    | undefined;
+  if (!log) {
+    res.status(404).json({ error: 'Attendance log not found.' });
+    return;
+  }
+  if ((log.undertime_minutes ?? 0) <= 0) {
+    res.status(400).json({ error: 'This attendance log has no undertime recorded.' });
+    return;
+  }
+  if (isRangeInFinalizedPayroll(log.work_date, log.work_date)) {
+    res.status(409).json({
+      error: 'Cannot modify undertime review — this date falls within a finalized payroll cutoff.',
+    });
+    return;
+  }
+
+  const body = req.body as {
+    early_out_status?: string;
+    charge_leave_type?: string | null;
+    hr_discipline_note?: string;
+  };
+  const nextStatus =
+    body.early_out_status === 'approved' || body.early_out_status === 'unapproved'
+      ? body.early_out_status
+      : 'unreviewed';
+  const nextLeaveType =
+    body.charge_leave_type === 'VL' ||
+    body.charge_leave_type === 'SL' ||
+    body.charge_leave_type === 'SIL'
+      ? body.charge_leave_type
+      : null;
+  const note = String(body.hr_discipline_note ?? '').trim().slice(0, 500);
+
+  const emp = db.prepare('SELECT * FROM employees WHERE id = ?').get(log.employee_id) as
+    | Employee
+    | undefined;
+  if (!emp) {
+    res.status(404).json({ error: 'Employee not found.' });
+    return;
+  }
+  const settings = getSettings();
+  const stdHours = settings.standard_hours_per_day || 8;
+  const colFor = (lt: string | null | undefined) =>
+    lt === 'VL' ? 'vl_credits' : lt === 'SL' ? 'sl_credits' : lt === 'SIL' ? 'sil_credits' : null;
+
+  const prevLeaveType = log.undertime_leave_type ?? null;
+  const prevHours = Number(log.undertime_leave_hours ?? 0);
+  const prevCreditDays = prevLeaveType && prevHours > 0 ? round2(prevHours / stdHours) : 0;
+
+  const nextHours = nextLeaveType ? round2(log.undertime_minutes / 60) : 0;
+  const nextCreditDays = nextLeaveType ? round2(nextHours / stdHours) : 0;
+
+  if (nextLeaveType) {
+    const col = colFor(nextLeaveType)!;
+    const currentBalance = Number(emp[col] ?? 0);
+    const effectiveBalance =
+      prevLeaveType === nextLeaveType ? round2(currentBalance + prevCreditDays) : currentBalance;
+    if (nextCreditDays > effectiveBalance + 0.001) {
+      res.status(400).json({
+        error: `Insufficient ${nextLeaveType} credits: requires ${nextCreditDays}d (${nextHours}h), available ${effectiveBalance}d.`,
+      });
+      return;
+    }
+  }
+
+  withTransaction(() => {
+    if (prevLeaveType && prevCreditDays > 0) {
+      const prevCol = colFor(prevLeaveType);
+      if (prevCol) {
+        db.prepare(`UPDATE employees SET ${prevCol} = ROUND(${prevCol} + ?, 3) WHERE id = ?`).run(
+          prevCreditDays,
+          emp.id
+        );
+      }
+    }
+    if (nextLeaveType && nextCreditDays > 0) {
+      const nextCol = colFor(nextLeaveType)!;
+      db.prepare(
+        `UPDATE employees SET ${nextCol} = MAX(0, ROUND(${nextCol} - ?, 3)) WHERE id = ?`
+      ).run(nextCreditDays, emp.id);
+    }
+    db.prepare(
+      `UPDATE attendance_logs
+       SET early_out_status = ?, undertime_leave_type = ?, undertime_leave_hours = ?, hr_discipline_note = ?
+       WHERE id = ?`
+    ).run(nextStatus, nextLeaveType, nextHours, note, id);
+  });
+
+  const updated = db.prepare('SELECT * FROM attendance_logs WHERE id = ?').get(id);
+  const updatedEmp = db.prepare('SELECT * FROM employees WHERE id = ?').get(emp.id) as
+    | Employee
+    | undefined;
+  res.json({
+    log: updated,
+    credits: updatedEmp
+      ? {
+          vl_credits: updatedEmp.vl_credits,
+          sl_credits: updatedEmp.sl_credits,
+          sil_credits: updatedEmp.sil_credits,
+        }
+      : undefined,
+  });
+});
+
 app.put('/api/admin/attendance/:id', requireAdmin, (_req: AuthedRequest, res: Response) => {
   res.status(403).json({
     error:
@@ -2033,7 +2258,7 @@ app.get('/api/admin/requests', requireAdmin, (_req: AuthedRequest, res: Response
   const leaves = db
     .prepare(
       `
-      SELECT l.*, e.full_name as employee_name, e.department
+      SELECT l.*, e.full_name as employee_name, e.department, e.position
       FROM leave_requests l
       JOIN employees e ON e.id = l.employee_id
       ORDER BY l.id DESC
@@ -2044,7 +2269,7 @@ app.get('/api/admin/requests', requireAdmin, (_req: AuthedRequest, res: Response
   const overtimes = db
     .prepare(
       `
-      SELECT o.*, e.full_name as employee_name, e.department
+      SELECT o.*, e.full_name as employee_name, e.department, e.position
       FROM overtime_requests o
       JOIN employees e ON e.id = o.employee_id
       ORDER BY o.id DESC
@@ -2055,7 +2280,7 @@ app.get('/api/admin/requests', requireAdmin, (_req: AuthedRequest, res: Response
   const corrections = db
     .prepare(
       `
-      SELECT c.*, e.full_name as employee_name, e.department
+      SELECT c.*, e.full_name as employee_name, e.department, e.position
       FROM time_correction_requests c
       JOIN employees e ON e.id = c.employee_id
       ORDER BY c.id DESC
