@@ -700,10 +700,10 @@ app.post('/api/kiosk/overtime', (req: Request, res: Response) => {
   const emp = authenticateKioskEmployee(req, res, employee_id, pin);
   if (!emp) return;
 
-  const parsedHours = Number(hours);
-  if (!work_date || !Number.isInteger(parsedHours) || parsedHours < 1 || !reason?.trim()) {
+  const parsedHours = round2(Number(hours));
+  if (!work_date || !Number.isFinite(parsedHours) || parsedHours < 0.25 || !reason?.trim()) {
     res.status(400).json({
-      error: 'Overtime must be claimed in whole completed hours (1, 2, 3...) with a reason.',
+      error: 'Overtime must be at least 0.25h (15 mins) with a reason.',
     });
     return;
   }
@@ -727,10 +727,10 @@ app.post('/api/kiosk/overtime', (req: Request, res: Response) => {
     .prepare('SELECT overtime_hours FROM attendance_logs WHERE employee_id = ? AND work_date = ?')
     .get(emp.id, work_date) as { overtime_hours: number } | undefined;
 
-  const maxWholeOt = dayLog ? Math.floor(dayLog.overtime_hours) : null;
-  if (maxWholeOt !== null && parsedHours > maxWholeOt) {
+  const maxLoggedOt = dayLog ? round2(dayLog.overtime_hours) : null;
+  if (maxLoggedOt !== null && parsedHours > maxLoggedOt) {
     res.status(400).json({
-      error: `Requested OT (${parsedHours}h) cannot exceed completed overtime (${maxWholeOt}h).`,
+      error: `Requested OT (${parsedHours}h) cannot exceed logged overtime (${maxLoggedOt}h).`,
     });
     return;
   }
@@ -1036,9 +1036,9 @@ app.post('/api/kiosk/requests/update', (req: Request, res: Response) => {
       return;
     }
 
-    const parsedHours = Number(hours);
-    if (!work_date || !Number.isInteger(parsedHours) || parsedHours < 1) {
-      res.status(400).json({ error: 'Enter a valid date and whole completed overtime hours (1, 2, 3...).' });
+    const parsedHours = round2(Number(hours));
+    if (!work_date || !Number.isFinite(parsedHours) || parsedHours < 0.25) {
+      res.status(400).json({ error: 'Enter a valid date and overtime hours (at least 0.25h / 15 mins).' });
       return;
     }
 
@@ -1057,10 +1057,10 @@ app.post('/api/kiosk/requests/update', (req: Request, res: Response) => {
     const dayLog = db
       .prepare('SELECT overtime_hours FROM attendance_logs WHERE employee_id = ? AND work_date = ?')
       .get(emp.id, work_date) as { overtime_hours: number } | undefined;
-    const maxWholeOt = dayLog ? Math.floor(dayLog.overtime_hours) : null;
-    if (maxWholeOt !== null && parsedHours > maxWholeOt) {
+    const maxLoggedOt = dayLog ? round2(dayLog.overtime_hours) : null;
+    if (maxLoggedOt !== null && parsedHours > maxLoggedOt) {
       res.status(400).json({
-        error: `Requested OT (${parsedHours}h) cannot exceed completed overtime (${maxWholeOt}h).`,
+        error: `Requested OT (${parsedHours}h) cannot exceed logged overtime (${maxLoggedOt}h).`,
       });
       return;
     }

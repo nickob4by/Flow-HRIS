@@ -450,10 +450,10 @@ kioskRoutes.post('/overtime', async (c) => {
   const { emp } = auth;
   const db = c.get('db');
 
-  const parsedHours = Number(hours);
-  if (!work_date || !Number.isInteger(parsedHours) || parsedHours < 1 || !reason?.trim()) {
+  const parsedHours = round2(Number(hours));
+  if (!work_date || !Number.isFinite(parsedHours) || parsedHours < 0.25 || !reason?.trim()) {
     return c.json(
-      { error: 'Overtime must be claimed in whole completed hours (1, 2, 3...) with a reason.' },
+      { error: 'Overtime must be at least 0.25h (15 mins) with a reason.' },
       400
     );
   }
@@ -472,10 +472,10 @@ kioskRoutes.post('/overtime', async (c) => {
     'SELECT overtime_hours FROM attendance_logs WHERE employee_id = ? AND work_date = ?',
     [emp.id, work_date]
   );
-  const maxWholeOt = dayLog ? Math.floor(dayLog.overtime_hours) : null;
-  if (maxWholeOt !== null && parsedHours > maxWholeOt) {
+  const maxLoggedOt = dayLog ? round2(dayLog.overtime_hours) : null;
+  if (maxLoggedOt !== null && parsedHours > maxLoggedOt) {
     return c.json(
-      { error: `Requested OT (${parsedHours}h) cannot exceed completed overtime (${maxWholeOt}h).` },
+      { error: `Requested OT (${parsedHours}h) cannot exceed logged overtime (${maxLoggedOt}h).` },
       400
     );
   }
@@ -749,10 +749,10 @@ kioskRoutes.post('/requests/update', async (c) => {
         409
       );
     }
-    const parsedHours = Number(body.hours);
-    if (!body.work_date || !Number.isInteger(parsedHours) || parsedHours < 1) {
+    const parsedHours = round2(Number(body.hours));
+    if (!body.work_date || !Number.isFinite(parsedHours) || parsedHours < 0.25) {
       return c.json(
-        { error: 'Enter a valid date and whole completed overtime hours (1, 2, 3...).' },
+        { error: 'Enter a valid date and overtime hours (at least 0.25h / 15 mins).' },
         400
       );
     }
@@ -772,10 +772,10 @@ kioskRoutes.post('/requests/update', async (c) => {
       'SELECT overtime_hours FROM attendance_logs WHERE employee_id = ? AND work_date = ?',
       [emp.id, body.work_date]
     );
-    const maxWholeOt = dayLog ? Math.floor(dayLog.overtime_hours) : null;
-    if (maxWholeOt !== null && parsedHours > maxWholeOt) {
+    const maxLoggedOt = dayLog ? round2(dayLog.overtime_hours) : null;
+    if (maxLoggedOt !== null && parsedHours > maxLoggedOt) {
       return c.json(
-        { error: `Requested OT (${parsedHours}h) cannot exceed completed overtime (${maxWholeOt}h).` },
+        { error: `Requested OT (${parsedHours}h) cannot exceed logged overtime (${maxLoggedOt}h).` },
         400
       );
     }

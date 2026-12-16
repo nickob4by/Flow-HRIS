@@ -108,6 +108,19 @@ function computeNightDiffHours(
   return round2(ndMins / 60);
 }
 
+/**
+ * Overtime threshold rule:
+ * - Remainder minutes below 15m past each hour are not counted (e.g. 14m -> 0h, 1h 14m -> 1h).
+ * - Once remainder minutes reach 15m or more, exact minutes are counted (e.g. 15m -> 0.25h, 1h 20m -> 1.33h).
+ */
+export function computeCountableOvertimeHours(rawOvertimeMins: number): number {
+  const mins = Math.max(0, Math.round(rawOvertimeMins));
+  const wholeHours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  const effectiveMins = remMins >= 15 ? mins : wholeHours * 60;
+  return round2(effectiveMins / 60);
+}
+
 export interface ComputedAttendance {
   break_minutes: number;
   regular_hours: number;
@@ -193,8 +206,8 @@ export function computeAttendanceMetrics(
 
   // DOLE Art. 84 / 113 / 116: No minimum-hour threshold; pay exact actual time rendered.
   const regularHours = round2(Math.min(netWorkMins, stdMins) / 60);
-  // Only full completed overtime hours are counted (e.g. 55m = 0h, 1h 45m = 1h)
-  const overtimeHours = Math.floor(Math.max(0, netWorkMins - stdMins) / 60);
+  // Count exact OT minutes once >= 15m past each hour; drop remainder < 15m (e.g. 14m -> 0h, 1h 14m -> 1h, 1h 20m -> 1.33h)
+  const overtimeHours = computeCountableOvertimeHours(Math.max(0, netWorkMins - stdMins));
 
   // Strict DOLE pro-rata invariant: combined late + undertime can NEVER exceed actual unworked minutes
   // (stdMins - netWorkMins), preventing forfeiture of earned partial-day hours (e.g. 0.2h worked).

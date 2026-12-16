@@ -1239,10 +1239,10 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
   };
 
   const openOtModal = (log: AttendanceLog) => {
-    const wholeOt = Math.floor(log.overtime_hours);
-    if (wholeOt < 1) return;
+    const maxOt = Math.round(log.overtime_hours * 100) / 100;
+    if (maxOt < 0.25) return;
     setOtTargetLog(log);
-    setOtClaimHours(String(wholeOt));
+    setOtClaimHours(String(maxOt));
     setOtReason('');
     setOtError('');
     setOtModalOpen(true);
@@ -1251,10 +1251,10 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
   const handleSubmitOt = async (e: FormEvent) => {
     e.preventDefault();
     if (!session || !otTargetLog) return;
-    const maxWholeOt = Math.floor(otTargetLog.overtime_hours);
-    const claimed = Number(otClaimHours);
-    if (!Number.isInteger(claimed) || claimed < 1 || claimed > maxWholeOt) {
-      setOtError(`Enter a whole number of hours between 1 and ${maxWholeOt}.`);
+    const maxOt = Math.round(otTargetLog.overtime_hours * 100) / 100;
+    const claimed = Math.round(Number(otClaimHours) * 100) / 100;
+    if (!Number.isFinite(claimed) || claimed < 0.25 || claimed > maxOt) {
+      setOtError(`Enter overtime hours between 0.25 and ${maxOt}.`);
       return;
     }
     setOtSubmitting(true);
@@ -2583,7 +2583,7 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                                   !hasPendingOt &&
                                   dayOtReqs.some((r) => r.status === 'rejected');
                                 const canRequestOt =
-                                  Math.floor(log.overtime_hours) >= 1 &&
+                                  log.overtime_hours >= 0.25 &&
                                   !hasApprovedOt &&
                                   !hasPendingOt;
                                 return (
@@ -3383,12 +3383,12 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                     </div>
                     <div>
                       <label className="block text-xs font-semibold text-[var(--ink-secondary)]">
-                        Whole Hours
+                        Overtime Hours
                       </label>
                       <input
                         type="number"
-                        min={1}
-                        step={1}
+                        min={0.25}
+                        step={0.01}
                         required
                         value={editReqModal.hours}
                         onChange={(e) =>
@@ -3962,18 +3962,18 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                 >
                   Overtime Hours to Claim{' '}
                   <span className="font-normal text-[var(--ink-muted)]">
-                    (whole hours only · max {Math.floor(otTargetLog.overtime_hours)}h)
+                    (min 0.25h · max {Math.round(otTargetLog.overtime_hours * 100) / 100}h)
                   </span>
                 </label>
                 <input
                   id="kiosk-ot-hours"
                   type="number"
-                  min="1"
-                  max={Math.floor(otTargetLog.overtime_hours)}
-                  step="1"
+                  min="0.25"
+                  max={Math.round(otTargetLog.overtime_hours * 100) / 100}
+                  step="0.01"
                   required
                   value={otClaimHours}
-                  onChange={(e) => setOtClaimHours(e.target.value.replace(/\D/g, ''))}
+                  onChange={(e) => setOtClaimHours(e.target.value)}
                   className="hris-input mt-1 w-full px-3 py-2 font-mono text-sm"
                 />
               </div>

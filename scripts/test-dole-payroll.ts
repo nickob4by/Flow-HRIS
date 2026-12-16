@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   computeAttendanceMetrics,
+  computeCountableOvertimeHours,
   computeEemr,
   computeEmployeePayroll,
   computeEquivalentDailyRate,
@@ -366,6 +367,89 @@ assert.equal(computeMaternitySalaryDifferential(800, 70000, 105).salaryDifferent
   });
   assert.equal(fp.grossFinalPay, 119000);
   assert.equal(fp.netFinalPay, 116500);
+}
+
+// 6. Overtime 15-Minute Threshold Rule (drop remainder < 15m past each hour, exact minutes >= 15m)
+{
+  const cases: Array<[number, number]> = [
+    [0, 0],
+    [1, 0],
+    [14, 0],
+    [15, 0.25],
+    [20, 0.33],
+    [30, 0.5],
+    [45, 0.75],
+    [59, 0.98],
+    [60, 1],
+    [74, 1],
+    [75, 1.25],
+    [80, 1.33],
+    [120, 2],
+    [134, 2],
+    [135, 2.25],
+  ];
+  for (const [mins, expected] of cases) {
+    assert.equal(
+      computeCountableOvertimeHours(mins),
+      expected,
+      `OT threshold failed for ${mins} mins`
+    );
+  }
+
+  // End-to-end attendance metrics with 8h shift + 1h break (09:00..18:00 PHT = 01:00..10:00Z):
+  // 1h 14m OT -> time_out 19:14 PHT (11:14Z) -> 1h counted
+  const ot1h14 = computeAttendanceMetrics(
+    '2026-06-01',
+    '2026-06-01T01:00:00.000Z',
+    '2026-06-01T04:00:00.000Z',
+    '2026-06-01T05:00:00.000Z',
+    '2026-06-01T11:14:00.000Z',
+    { shift_start: '09:00', shift_end: '18:00' },
+    baseSettings
+  );
+  assert.equal(ot1h14.overtime_hours, 1);
+
+  // 1h 20m OT -> time_out 19:20 PHT (11:20Z) -> 1.33h counted
+  const ot1h20 = computeAttendanceMetrics(
+    '2026-06-01',
+    '2026-06-01T01:00:00.000Z',
+    '2026-06-01T04:00:00.000Z',
+    '2026-06-01T05:00:00.000Z',
+    '2026-06-01T11:20:00.000Z',
+    { shift_start: '09:00', shift_end: '18:00' },
+    baseSettings
+  );
+  assert.equal(ot1h20.overtime_hours, 1.33);
+
+  // Payroll computation with fractional approved OT (1.25h * 100/hr * 1.25 = 156.25)
+  const otLog = makeLog({
+    regular_hours: 8,
+    overtime_hours: 1.25,
+    undertime_minutes: 0,
+  });
+  const approvedOt: OvertimeRequest[] = [
+    {
+      id: 10,
+      employee_id: 1,
+      work_date: '2026-06-01',
+      hours: 1.25,
+      reason: 'Closing rush',
+      status: 'approved',
+      created_at: '2026-06-01',
+    },
+  ];
+  const line = computeEmployeePayroll(
+    makeEmployee({ pay_basis: 'daily', base_rate: 800 }),
+    [otLog],
+    [],
+    baseSettings,
+    [],
+    approvedOt,
+    [],
+    { start: '2026-06-01', end: '2026-06-15' }
+  );
+  assert.equal(line.overtime_hours, 1.25);
+  assert.equal(line.overtime_pay, 156.25);
 }
 
 console.log('ALL DOLE BWC & LABOR CODE FORMULA TESTS PASSED');
