@@ -41,6 +41,12 @@ export function computeEquivalentDailyRate(monthlySalary: number, annualFactor: 
   return (monthlySalary * 12) / annualFactor;
 }
 
+export function shiftIsoDate(isoDate: string, deltaDays: number): string {
+  const ms = Date.parse(`${isoDate}T00:00:00Z`);
+  if (!Number.isFinite(ms)) return isoDate;
+  return new Date(ms + deltaDays * 86400000).toISOString().slice(0, 10);
+}
+
 function expandIsoDateRange(start: string, end: string): string[] {
   const startMs = Date.parse(`${start}T00:00:00Z`);
   const endMs = Date.parse(`${end}T00:00:00Z`);
@@ -688,8 +694,11 @@ export function computeEmployeePayroll(
         ? computeEemr(employee.base_rate, resolvedFactor)
         : employee.base_rate * workDaysPerMonth;
 
-  // Build map of approved paid leave dates so partial-day worked logs can also be covered
+  // Build map of approved paid leave dates:
+  // - approvedPaidLeaveDates: bounded to [period.start, effectiveEnd] for cutoff paid leave pay
+  // - allApprovedPaidLeaveDates: includes lookback dates before period.start for holiday eligibility
   const approvedPaidLeaveDates = new Set<string>();
+  const allApprovedPaidLeaveDates = new Set<string>();
   const todayPht = toPhtDate();
   const effectiveEnd = period
     ? period.end < todayPht
@@ -698,12 +707,58 @@ export function computeEmployeePayroll(
     : todayPht;
   for (const leave of approvedLeaves) {
     if (leave.status !== 'approved' || !PAID_LEAVE_TYPES.has(leave.leave_type)) continue;
+    const lookbackEnd = leave.end_date > effectiveEnd ? effectiveEnd : leave.end_date;
+    for (const d of expandIsoDateRange(leave.start_date, lookbackEnd)) {
+      allApprovedPaidLeaveDates.add(d);
+    }
     const rangeStart = period && leave.start_date < period.start ? period.start : leave.start_date;
-    const rangeEnd = leave.end_date > effectiveEnd ? effectiveEnd : leave.end_date;
-    for (const d of expandIsoDateRange(rangeStart, rangeEnd)) {
+    for (const d of expandIsoDateRange(rangeStart, lookbackEnd)) {
       approvedPaidLeaveDates.add(d);
     }
   }
+
+  const allWorkedDates = new Set<string>();
+  for (const log of logs) {
+    if (!log.time_in || !log.time_out) continue;
+    if (log.work_date <= effectiveEnd) {
+      allWorkedDates.add(log.work_date);
+    }
+  }
+
+  const hasPrePeriodSchedules = period ? schedules.some((s) => s.work_date < period.start) : false;
+  const schedulesInPeriod = period
+    ? schedules.filter((s) => s.work_date >= period.start && s.work_date <= period.end)
+    : schedules;
+
+  const isNonWorkDayForLookback = (iso: string): boolean => {
+    if (holidayByDate.get(iso)?.holiday_type === 'regular') return true;
+    const prevSched = scheduleByDate.get(iso);
+    if (prevSched) return Boolean(prevSched.is_rest_day);
+    const canInferWeekend =
+      schedules.length === 0 || (period ? iso < period.start && !hasPrePeriodSchedules : false);
+    if (canInferWeekend) {
+      const dow = new Date(`${iso}T00:00:00Z`).getUTCDay();
+      return restDaysPerWeek === 2 ? dow === 0 || dow === 6 : dow === 0;
+    }
+    return false;
+  };
+
+  // Employee is eligible for Regular Holiday pay/2x bonus ONLY if hired on or before the holiday
+  // and present (worked or on approved paid leave) on the workday immediately preceding it
+  // (skipping scheduled rest days and prior regular holidays, including across cutoff start).
+  const isEligibleForRegularHolidayBonus = (holidayDate: string): boolean => {
+    if (employee.hire_date && holidayDate < employee.hire_date) return false;
+    for (let back = 1; back <= 7; back++) {
+      const prevIso = shiftIsoDate(holidayDate, -back);
+      if (allWorkedDates.has(prevIso) || allApprovedPaidLeaveDates.has(prevIso)) {
+        return true;
+      }
+      if (!isNonWorkDayForLookback(prevIso)) {
+        return false;
+      }
+    }
+    return false;
+  };
 
   let daysWorked = 0;
   let regularHours = 0;
@@ -720,6 +775,7 @@ export function computeEmployeePayroll(
 
   for (const log of logs) {
     if (!log.time_in || !log.time_out) continue;
+    if (period && (log.work_date < period.start || log.work_date > period.end)) continue;
     daysWorked += 1;
     workedDates.add(log.work_date);
     regularHours += log.regular_hours;
@@ -757,7 +813,12 @@ export function computeEmployeePayroll(
       coveredUndertimeMins += Math.min(dayUtMins + dayLateMins, Math.round(dayCoveredHours * 60));
     }
 
-    const holiday = holidayByDate.get(log.work_date);
+    const rawHoliday = holidayByDate.get(log.work_date);
+    const holiday =
+      rawHoliday &&
+      (rawHoliday.holiday_type !== 'regular' || isEligibleForRegularHolidayBonus(rawHoliday.holiday_date))
+        ? rawHoliday
+        : undefined;
     const sched = scheduleByDate.get(log.work_date);
     const isRestDay = Boolean(sched && sched.is_rest_day);
     const mult = getDoleDayMultipliers(holiday, isRestDay, settings);
@@ -801,10 +862,11 @@ export function computeEmployeePayroll(
   const paidLeaveWholeDays = paidLeaveDates.size;
   const paidLeaveDays = round2(paidLeaveWholeDays + coveredUndertimeHours / stdHours);
 
-  // Unworked Regular Holidays that have already occurred up to effectiveEnd
+  // Unworked Regular Holidays within the cutoff that have already occurred up to effectiveEnd
   const unworkedRegularHolidays = holidays.filter(
     (h) =>
       h.holiday_type === 'regular' &&
+      (!period || h.holiday_date >= period.start) &&
       h.holiday_date <= effectiveEnd &&
       !workedDates.has(h.holiday_date)
   );
@@ -815,8 +877,8 @@ export function computeEmployeePayroll(
     Math.round(workDaysPerMonth / periodDivisor) - unworkedRegularHolidays.length
   );
   let expectedWorkdays: number;
-  if (schedules.length > 0) {
-    expectedWorkdays = schedules.filter(
+  if (schedulesInPeriod.length > 0) {
+    expectedWorkdays = schedulesInPeriod.filter(
       (s) =>
         s.work_date <= effectiveEnd &&
         !s.is_rest_day &&
@@ -841,29 +903,7 @@ export function computeEmployeePayroll(
   // on the workday immediately preceding the holiday (skipping scheduled rest days / prior regular holidays).
   if (employee.pay_basis === 'daily' && effectivePaidDays > 0) {
     for (const h of unworkedRegularHolidays) {
-      if (employee.hire_date && h.holiday_date < employee.hire_date) continue;
-
-      const holMs = Date.parse(`${h.holiday_date}T00:00:00Z`);
-      if (!Number.isFinite(holMs)) continue;
-
-      let eligible = false;
-      for (let back = 1; back <= 4; back++) {
-        const prevIso = new Date(holMs - back * 86400000).toISOString().slice(0, 10);
-        if (workedDates.has(prevIso) || paidLeaveDates.has(prevIso)) {
-          eligible = true;
-          break;
-        }
-        // Keep walking back only if prevIso was a scheduled Rest Day or another Regular Holiday
-        const prevSched = scheduleByDate.get(prevIso);
-        const prevHol = holidayByDate.get(prevIso);
-        const isNonWorkDay =
-          Boolean(prevSched?.is_rest_day) || prevHol?.holiday_type === 'regular';
-        if (!isNonWorkDay) {
-          break;
-        }
-      }
-
-      if (eligible) {
+      if (isEligibleForRegularHolidayBonus(h.holiday_date)) {
         holidayPay += dailyRate;
       }
     }
@@ -884,7 +924,7 @@ export function computeEmployeePayroll(
   let lateUndertimeDeduction = 0;
   if (employee.pay_basis === 'monthly' && effectivePaidDays > 0) {
     const regularWorkedDays =
-      schedules.length > 0
+      schedulesInPeriod.length > 0
         ? Array.from(workedDates).filter(
             (d) =>
               !scheduleByDate.get(d)?.is_rest_day &&

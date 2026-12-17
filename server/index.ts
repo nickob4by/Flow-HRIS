@@ -23,6 +23,7 @@ import {
   normalizeOtherDeductions,
   resolveAnnualFactor,
   round2,
+  shiftIsoDate,
   toPhtDate,
 } from './phPayroll.ts';
 import {
@@ -3039,17 +3040,19 @@ app.post('/api/admin/payroll/run', requireAdmin, (req: AuthedRequest, res: Respo
     return;
   }
 
+  const lookbackStart = shiftIsoDate(period_start, -7);
+
   const holidays = db
     .prepare('SELECT * FROM holidays WHERE holiday_date >= ? AND holiday_date <= ?')
-    .all(period_start, period_end) as unknown as Holiday[];
+    .all(lookbackStart, period_end) as unknown as Holiday[];
 
   const allLogs = db
     .prepare('SELECT * FROM attendance_logs WHERE work_date >= ? AND work_date <= ?')
-    .all(period_start, period_end) as unknown as AttendanceLog[];
+    .all(lookbackStart, period_end) as unknown as AttendanceLog[];
 
   const allSchedules = db
     .prepare('SELECT * FROM shift_schedules WHERE work_date >= ? AND work_date <= ?')
-    .all(period_start, period_end) as unknown as ShiftSchedule[];
+    .all(lookbackStart, period_end) as unknown as ShiftSchedule[];
 
   const allApprovedOt = db
     .prepare(
@@ -3063,7 +3066,7 @@ app.post('/api/admin/payroll/run', requireAdmin, (req: AuthedRequest, res: Respo
       `SELECT * FROM leave_requests
        WHERE status = 'approved' AND start_date <= ? AND end_date >= ?`
     )
-    .all(period_end, period_start) as unknown as LeaveRequest[];
+    .all(period_end, lookbackStart) as unknown as LeaveRequest[];
 
   const logsByEmp = new Map<number, AttendanceLog[]>();
   for (const log of allLogs) {

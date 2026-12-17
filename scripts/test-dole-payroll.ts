@@ -291,7 +291,16 @@ for (const tc of matrixCases) {
   const otReq: OvertimeRequest[] = [
     { id: 1, employee_id: 1, work_date: '2026-06-12', hours: 2, reason: 'Holiday RD', status: 'approved', created_at: '2026-06-12' },
   ];
-  // 8h regular day (14:00-22:00) + 2h OT night (22:00-00:00)
+  // Present on preceding workday (2026-06-11) + 8h regular day (14:00-22:00) + 2h OT night (22:00-00:00) on 2026-06-12
+  const prevLog = makeLog({
+    id: 2,
+    work_date: '2026-06-11',
+    regular_hours: 8,
+    overtime_hours: 0,
+    night_diff_hours: 0,
+    overtime_night_diff_hours: 0,
+    undertime_minutes: 0,
+  });
   const log = makeLog({
     work_date: '2026-06-12',
     regular_hours: 8,
@@ -302,7 +311,7 @@ for (const tc of matrixCases) {
   });
   const line = computeEmployeePayroll(
     makeEmployee({ pay_basis: 'daily', base_rate: 800 }),
-    [log],
+    [prevLog, log],
     hol,
     baseSettings,
     sched,
@@ -310,13 +319,13 @@ for (const tc of matrixCases) {
     [],
     { start: '2026-06-01', end: '2026-06-15' }
   );
-  // First 8h = 260% => basic 800 + holidayPay 1280 = 2080
+  // 2026-06-11 basic 800 + 2026-06-12 first 8h = 260% (basic 800 + holidayPay 1280) => basic 1600, holidayPay 1280
   // 2h OT night = 371.8% => otPay 2 * 100 * 3.38 = 676 + nightDiffPay 2 * 100 * 0.338 = 67.60 => 743.60
-  assert.equal(line.basic_pay, 800);
+  assert.equal(line.basic_pay, 1600);
   assert.equal(line.holiday_pay, 1280);
   assert.equal(line.overtime_pay, 676);
   assert.equal(line.night_diff_pay, 67.6);
-  assert.equal(line.gross_pay, 2823.6);
+  assert.equal(line.gross_pay, 3623.6);
 }
 
 // 4. Statutory Leaves (Solo Parent & Paternity paid) + SIL Conversion + Maternity Diff
@@ -450,6 +459,177 @@ assert.equal(computeMaternitySalaryDifferential(800, 70000, 105).salaryDifferent
   );
   assert.equal(line.overtime_hours, 1.25);
   assert.equal(line.overtime_pay, 156.25);
+}
+
+// 7. Regular Holiday Absence-Before-Holiday Rule (worked & unworked + cutoff lookback)
+{
+  const hol: Holiday[] = [
+    { id: 1, holiday_date: '2026-06-12', name: 'Independence Day', holiday_type: 'regular' },
+  ];
+  const schedWithWorkPrev: ShiftSchedule[] = [
+    { id: 1, employee_id: 1, work_date: '2026-06-11', label: 'Regular', shift_start: '09:00', shift_end: '18:00', is_rest_day: 0, color: 'info', notes: '' },
+    { id: 2, employee_id: 1, work_date: '2026-06-12', label: 'Regular', shift_start: '09:00', shift_end: '18:00', is_rest_day: 0, color: 'info', notes: '' },
+  ];
+  const otReq: OvertimeRequest[] = [
+    { id: 1, employee_id: 1, work_date: '2026-06-12', hours: 2, reason: 'Holiday OT', status: 'approved', created_at: '2026-06-12' },
+  ];
+
+  // 7a. Daily-rated: absent on 2026-06-11, worked 8h + 2h OT on 2026-06-12 -> no 2x holiday bonus
+  const absentPrevWorkedHol = computeEmployeePayroll(
+    makeEmployee({ pay_basis: 'daily', base_rate: 800 }),
+    [makeLog({ work_date: '2026-06-12', regular_hours: 8, overtime_hours: 2, undertime_minutes: 0 })],
+    hol,
+    baseSettings,
+    schedWithWorkPrev,
+    otReq,
+    [],
+    { start: '2026-06-01', end: '2026-06-15' }
+  );
+  assert.equal(absentPrevWorkedHol.basic_pay, 800, '7a: regular daily rate still paid');
+  assert.equal(absentPrevWorkedHol.holiday_pay, 0, '7a: regular holiday 2x bonus forfeited when absent before holiday');
+  assert.equal(absentPrevWorkedHol.overtime_pay, 250, '7a: OT falls back to ordinary 1.25x (2 * 100 * 1.25)');
+  assert.equal(absentPrevWorkedHol.gross_pay, 1050);
+
+  // 7b. Daily-rated: present on 2026-06-11, worked 8h on 2026-06-12 -> receives 2x bonus
+  const presentPrevWorkedHol = computeEmployeePayroll(
+    makeEmployee({ pay_basis: 'daily', base_rate: 800 }),
+    [
+      makeLog({ id: 1, work_date: '2026-06-11', regular_hours: 8, undertime_minutes: 0 }),
+      makeLog({ id: 2, work_date: '2026-06-12', regular_hours: 8, undertime_minutes: 0 }),
+    ],
+    hol,
+    baseSettings,
+    schedWithWorkPrev,
+    [],
+    [],
+    { start: '2026-06-01', end: '2026-06-15' }
+  );
+  assert.equal(presentPrevWorkedHol.basic_pay, 1600);
+  assert.equal(presentPrevWorkedHol.holiday_pay, 800, '7b: gets +100% regular holiday bonus when present day before');
+  assert.equal(presentPrevWorkedHol.gross_pay, 2400);
+
+  // 7c. Monthly-rated: absent on 2026-06-11, worked 8h on 2026-06-12 -> no holiday bonus
+  const monthlyAbsentPrev = computeEmployeePayroll(
+    makeEmployee({ pay_basis: 'monthly', base_rate: 22000 }),
+    [makeLog({ work_date: '2026-06-12', regular_hours: 8, undertime_minutes: 0 })],
+    hol,
+    baseSettings,
+    schedWithWorkPrev,
+    [],
+    [],
+    { start: '2026-06-01', end: '2026-06-15' }
+  );
+  assert.equal(monthlyAbsentPrev.holiday_pay, 0, '7c: monthly-rated forfeits worked regular holiday bonus if absent before holiday');
+
+  // 7d. Daily-rated: rest day on 2026-06-12 (unworked), present on 2026-06-11 -> still receives 1x daily rate
+  const schedRestOnHol: ShiftSchedule[] = [
+    { id: 1, employee_id: 1, work_date: '2026-06-11', label: 'Regular', shift_start: '09:00', shift_end: '18:00', is_rest_day: 0, color: 'info', notes: '' },
+    { id: 2, employee_id: 1, work_date: '2026-06-12', label: 'RD', shift_start: '', shift_end: '', is_rest_day: 1, color: 'muted', notes: '' },
+  ];
+  const restDayUnworkedHol = computeEmployeePayroll(
+    makeEmployee({ pay_basis: 'daily', base_rate: 800 }),
+    [makeLog({ work_date: '2026-06-11', regular_hours: 8, undertime_minutes: 0 })],
+    hol,
+    baseSettings,
+    schedRestOnHol,
+    [],
+    [],
+    { start: '2026-06-01', end: '2026-06-15' }
+  );
+  assert.equal(restDayUnworkedHol.basic_pay, 800);
+  assert.equal(restDayUnworkedHol.holiday_pay, 800, '7d: unworked regular holiday on rest day still receives daily rate');
+
+  // 7e. Daily-rated: scheduled on duty on 2026-06-12, totally absent on 2026-06-12 and 2026-06-11 -> 0 holiday pay
+  const absentBothDays = computeEmployeePayroll(
+    makeEmployee({ pay_basis: 'daily', base_rate: 800 }),
+    [makeLog({ work_date: '2026-06-09', regular_hours: 8, undertime_minutes: 0 })],
+    hol,
+    baseSettings,
+    schedWithWorkPrev,
+    [],
+    [],
+    { start: '2026-06-01', end: '2026-06-15' }
+  );
+  assert.equal(absentBothDays.basic_pay, 800);
+  assert.equal(absentBothDays.holiday_pay, 0, '7e: absent before & on regular holiday gets 0 holiday pay');
+
+  // 7f. Cutoff lookback: holiday on 2026-06-01 (period starts 2026-06-01), rest day 2026-05-31, present 2026-05-30
+  const startHol: Holiday[] = [
+    { id: 2, holiday_date: '2026-06-01', name: 'Start Holiday', holiday_type: 'regular' },
+  ];
+  const lookbackSched: ShiftSchedule[] = [
+    { id: 10, employee_id: 1, work_date: '2026-05-30', label: 'Regular', shift_start: '09:00', shift_end: '18:00', is_rest_day: 0, color: 'info', notes: '' },
+    { id: 11, employee_id: 1, work_date: '2026-05-31', label: 'RD', shift_start: '', shift_end: '', is_rest_day: 1, color: 'muted', notes: '' },
+    { id: 12, employee_id: 1, work_date: '2026-06-01', label: 'Regular', shift_start: '09:00', shift_end: '18:00', is_rest_day: 0, color: 'info', notes: '' },
+  ];
+  const lookbackWorked = computeEmployeePayroll(
+    makeEmployee({ pay_basis: 'daily', base_rate: 800 }),
+    [
+      makeLog({ id: 20, work_date: '2026-05-30', regular_hours: 8, undertime_minutes: 0 }),
+      makeLog({ id: 21, work_date: '2026-06-01', regular_hours: 8, undertime_minutes: 0 }),
+    ],
+    startHol,
+    baseSettings,
+    lookbackSched,
+    [],
+    [],
+    { start: '2026-06-01', end: '2026-06-15' }
+  );
+  assert.equal(lookbackWorked.days_worked, 1, '7f: lookback log before period.start is not counted in days_worked');
+  assert.equal(lookbackWorked.basic_pay, 800, '7f: lookback log before period.start is not counted in basic_pay');
+  assert.equal(lookbackWorked.holiday_pay, 800, '7f: lookback presence before period.start grants holiday bonus');
+
+  // 7g. Cutoff lookback with approved paid leave (VL) on 2026-05-30
+  const lookbackPaidLeave = computeEmployeePayroll(
+    makeEmployee({ pay_basis: 'daily', base_rate: 800 }),
+    [makeLog({ id: 22, work_date: '2026-06-01', regular_hours: 8, undertime_minutes: 0 })],
+    startHol,
+    baseSettings,
+    lookbackSched,
+    [],
+    [
+      {
+        id: 30,
+        employee_id: 1,
+        leave_type: 'VL',
+        start_date: '2026-05-30',
+        end_date: '2026-05-30',
+        days: 1,
+        reason: 'VL',
+        status: 'approved',
+        created_at: '2026-05-28',
+      },
+    ],
+    { start: '2026-06-01', end: '2026-06-15' }
+  );
+  assert.equal(lookbackPaidLeave.paid_leave_days, 0, '7g: lookback paid leave is not double-counted in current cutoff');
+  assert.equal(lookbackPaidLeave.basic_pay, 800);
+  assert.equal(lookbackPaidLeave.holiday_pay, 800, '7g: approved paid leave before cutoff start preserves holiday bonus');
+
+  // 7h. Unpaid leave (LWOP) on 2026-05-30 does NOT preserve holiday bonus
+  const lookbackLwop = computeEmployeePayroll(
+    makeEmployee({ pay_basis: 'daily', base_rate: 800 }),
+    [makeLog({ id: 23, work_date: '2026-06-01', regular_hours: 8, undertime_minutes: 0 })],
+    startHol,
+    baseSettings,
+    lookbackSched,
+    [],
+    [
+      {
+        id: 31,
+        employee_id: 1,
+        leave_type: 'LWOP',
+        start_date: '2026-05-30',
+        end_date: '2026-05-30',
+        days: 1,
+        reason: 'Unpaid absence',
+        status: 'approved',
+        created_at: '2026-05-28',
+      },
+    ],
+    { start: '2026-06-01', end: '2026-06-15' }
+  );
+  assert.equal(lookbackLwop.holiday_pay, 0, '7h: LWOP before regular holiday forfeits holiday bonus');
 }
 
 console.log('ALL DOLE BWC & LABOR CODE FORMULA TESTS PASSED');

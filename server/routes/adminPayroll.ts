@@ -4,6 +4,7 @@ import {
   computeEmployeePayroll,
   normalizeOtherDeductions,
   round2,
+  shiftIsoDate,
 } from '../phPayroll.ts';
 import {
   getSettings,
@@ -120,6 +121,8 @@ adminPayrollRoutes.post('/run', async (c) => {
   const branch = await db.get('SELECT * FROM branches WHERE id = ?', [resolvedBranchId]);
   if (!branch) return c.json({ error: 'Selected branch not found.' }, 404);
 
+  const lookbackStart = shiftIsoDate(period_start, -7);
+
   const [settings, employees, holidays, allLogs, allSchedules, allApprovedOt, allApprovedLeaves] =
     await Promise.all([
       getSettings(db),
@@ -128,16 +131,16 @@ adminPayrollRoutes.post('/run', async (c) => {
         [resolvedBranchId]
       ),
       db.all<Holiday>('SELECT * FROM holidays WHERE holiday_date >= ? AND holiday_date <= ?', [
-        period_start,
+        lookbackStart,
         period_end,
       ]),
       db.all<AttendanceLog>(
         'SELECT * FROM attendance_logs WHERE work_date >= ? AND work_date <= ?',
-        [period_start, period_end]
+        [lookbackStart, period_end]
       ),
       db.all<ShiftSchedule>(
         'SELECT * FROM shift_schedules WHERE work_date >= ? AND work_date <= ?',
-        [period_start, period_end]
+        [lookbackStart, period_end]
       ),
       db.all<OvertimeRequest>(
         `SELECT * FROM overtime_requests
@@ -147,7 +150,7 @@ adminPayrollRoutes.post('/run', async (c) => {
       db.all<LeaveRequest>(
         `SELECT * FROM leave_requests
          WHERE status = 'approved' AND start_date <= ? AND end_date >= ?`,
-        [period_end, period_start]
+        [period_end, lookbackStart]
       ),
     ]);
 
