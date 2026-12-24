@@ -19,6 +19,7 @@ import {
 import {
   applyPayrollItemAdjustments,
   computeAttendanceMetrics,
+  computeDtrRecalculationDiffs,
   computeEmployeePayroll,
   normalizeOtherDeductions,
   resolveAnnualFactor,
@@ -1677,6 +1678,104 @@ app.use('/api/admin/schedules', requireAdmin, requirePermission('schedules'));
 app.use('/api/admin/system', requireAdmin, requireSuperAdmin);
 app.use('/api/admin/accounts', requireAdmin, requireSuperAdmin);
 app.use('/api/admin/audit-logs', requireAdmin, requireSuperAdmin);
+app.use('/api/admin/dtr/recalculate', requireAdmin, requireSuperAdmin);
+
+function buildSqliteRecalcPreview(start?: string, end?: string) {
+  const where: string[] = ['time_in IS NOT NULL', 'time_out IS NOT NULL'];
+  const args: (string | number)[] = [];
+  if (start && /^\d{4}-\d{2}-\d{2}$/.test(start)) {
+    where.push('work_date >= ?');
+    args.push(start);
+  }
+  if (end && /^\d{4}-\d{2}-\d{2}$/.test(end)) {
+    where.push('work_date <= ?');
+    args.push(end);
+  }
+  const logs = db
+    .prepare(`SELECT * FROM attendance_logs WHERE ${where.join(' AND ')} ORDER BY work_date DESC, id DESC`)
+    .all(...args) as unknown as AttendanceLog[];
+  const employees = db
+    .prepare('SELECT id, full_name, employee_code, shift_start, shift_end FROM employees')
+    .all() as unknown as Array<
+    Pick<Employee, 'id' | 'full_name' | 'employee_code' | 'shift_start' | 'shift_end'>
+  >;
+  const schedules = db
+    .prepare('SELECT employee_id, work_date, shift_start, shift_end, is_rest_day FROM shift_schedules')
+    .all() as unknown as Array<
+    Pick<ShiftSchedule, 'employee_id' | 'work_date' | 'shift_start' | 'shift_end' | 'is_rest_day'>
+  >;
+  const finalizedRanges = db
+    .prepare("SELECT period_start, period_end FROM payroll_runs WHERE status = 'finalized'")
+    .all() as unknown as Array<{ period_start: string; period_end: string }>;
+  const empMap = new Map(employees.map((e) => [Number(e.id), e]));
+  const schedMap = new Map(schedules.map((s) => [`${s.employee_id}:${s.work_date}`, s]));
+  return computeDtrRecalculationDiffs(logs, empMap, schedMap, finalizedRanges, getSettings());
+}
+
+app.get('/api/admin/dtr/recalculate/preview', (req: AuthedRequest, res: Response) => {
+  const start = typeof req.query.start === 'string' && req.query.start ? req.query.start : undefined;
+  const end = typeof req.query.end === 'string' && req.query.end ? req.query.end : undefined;
+  res.json(buildSqliteRecalcPreview(start, end));
+});
+
+app.post('/api/admin/dtr/recalculate/apply', (req: AuthedRequest, res: Response) => {
+  const body = (req.body ?? {}) as {
+    start?: string;
+    end?: string;
+    include_finalized?: boolean;
+  };
+  const includeFinalized = Boolean(body.include_finalized);
+  const preview = buildSqliteRecalcPreview(body.start, body.end);
+  const targets = preview.items.filter((it) => includeFinalized || !it.in_finalized_payroll);
+  const skippedFinalized = preview.items.length - targets.length;
+
+  if (targets.length > 0) {
+    const stmt = db.prepare(
+      `UPDATE attendance_logs
+       SET break_minutes = ?, regular_hours = ?, overtime_hours = ?, night_diff_hours = ?,
+           overtime_night_diff_hours = ?, late_minutes = ?, undertime_minutes = ?, status = ?
+       WHERE id = ?`
+    );
+    withTransaction(() => {
+      for (const t of targets) {
+        stmt.run(
+          t.after.break_minutes,
+          t.after.regular_hours,
+          t.after.overtime_hours,
+          t.after.night_diff_hours,
+          t.after.overtime_night_diff_hours,
+          t.after.late_minutes,
+          t.after.undertime_minutes,
+          t.after.status,
+          t.id
+        );
+      }
+    });
+  }
+
+  logAudit(req, {
+    category: 'dtr',
+    action: 'dtr.recalculated',
+    entityType: 'attendance_log',
+    entityId: null,
+    summary: `Recalculated ${targets.length} attendance log(s) using current payroll rules${skippedFinalized > 0 ? ` (skipped ${skippedFinalized} finalized)` : ''}`,
+    details: {
+      total_scanned: preview.total_scanned,
+      updated_count: targets.length,
+      skipped_finalized: skippedFinalized,
+      include_finalized: includeFinalized,
+      date_range: body.start || body.end ? { start: body.start ?? null, end: body.end ?? null } : 'all',
+      sample_ids: targets.slice(0, 20).map((t) => t.id),
+    },
+  });
+
+  res.json({
+    ok: true,
+    updated_count: targets.length,
+    skipped_finalized: skippedFinalized,
+    message: `Updated ${targets.length} DTR record(s).${skippedFinalized > 0 ? ` Skipped ${skippedFinalized} in finalized payroll cutoffs.` : ''}`,
+  });
+});
 
 app.get('/api/admin/audit-logs', (req: AuthedRequest, res: Response) => {
   const category = String(req.query.category ?? '').trim().toLowerCase();

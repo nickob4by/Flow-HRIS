@@ -1166,3 +1166,129 @@ export function computeFinalPay(input: {
   const netFinalPay = round2(Math.max(0, grossFinalPay - Math.max(0, input.authorizedDeductions)));
   return { grossFinalPay, netFinalPay };
 }
+
+export interface DtrRecalcMetrics {
+  break_minutes: number;
+  regular_hours: number;
+  overtime_hours: number;
+  night_diff_hours: number;
+  overtime_night_diff_hours: number;
+  late_minutes: number;
+  undertime_minutes: number;
+  status: string;
+}
+
+export interface DtrRecalcDiffItem {
+  id: number;
+  employee_id: number;
+  employee_name: string;
+  employee_code: string;
+  work_date: string;
+  shift_start: string;
+  shift_end: string;
+  time_in: string;
+  time_out: string;
+  in_finalized_payroll: boolean;
+  before: DtrRecalcMetrics;
+  after: DtrRecalcMetrics;
+}
+
+export function computeDtrRecalculationDiffs(
+  logs: AttendanceLog[],
+  employeesById: Map<number, Pick<Employee, 'id' | 'full_name' | 'employee_code' | 'shift_start' | 'shift_end'>>,
+  schedulesByKey: Map<string, Pick<ShiftSchedule, 'shift_start' | 'shift_end' | 'is_rest_day'>>,
+  finalizedRanges: Array<{ period_start: string; period_end: string }>,
+  settings: CompanySettings
+): { total_scanned: number; affected_count: number; finalized_count: number; items: DtrRecalcDiffItem[] } {
+  const items: DtrRecalcDiffItem[] = [];
+  let finalizedCount = 0;
+
+  const isDateFinalized = (d: string) =>
+    finalizedRanges.some((r) => d >= r.period_start && d <= r.period_end);
+
+  const floatChanged = (a: number, b: number) => Math.abs((Number(a) || 0) - (Number(b) || 0)) > 0.001;
+
+  for (const log of logs) {
+    if (!log.time_in || !log.time_out) continue;
+    const emp = employeesById.get(Number(log.employee_id));
+    if (!emp) continue;
+
+    const sched = schedulesByKey.get(`${log.employee_id}:${log.work_date}`);
+    const effShift =
+      sched && !sched.is_rest_day
+        ? {
+            shift_start: sched.shift_start || emp.shift_start,
+            shift_end: sched.shift_end || emp.shift_end,
+          }
+        : { shift_start: emp.shift_start, shift_end: emp.shift_end };
+
+    const afterRaw = computeAttendanceMetrics(
+      log.work_date,
+      log.time_in,
+      log.break_out,
+      log.break_in,
+      log.time_out,
+      effShift,
+      settings
+    );
+
+    const before: DtrRecalcMetrics = {
+      break_minutes: Number(log.break_minutes) || 0,
+      regular_hours: Number(log.regular_hours) || 0,
+      overtime_hours: Number(log.overtime_hours) || 0,
+      night_diff_hours: Number(log.night_diff_hours) || 0,
+      overtime_night_diff_hours: Number(log.overtime_night_diff_hours) || 0,
+      late_minutes: Number(log.late_minutes) || 0,
+      undertime_minutes: Number(log.undertime_minutes) || 0,
+      status: log.status || '',
+    };
+
+    const after: DtrRecalcMetrics = {
+      break_minutes: afterRaw.break_minutes,
+      regular_hours: afterRaw.regular_hours,
+      overtime_hours: afterRaw.overtime_hours,
+      night_diff_hours: afterRaw.night_diff_hours,
+      overtime_night_diff_hours: afterRaw.overtime_night_diff_hours,
+      late_minutes: afterRaw.late_minutes,
+      undertime_minutes: afterRaw.undertime_minutes,
+      status: afterRaw.status,
+    };
+
+    const changed =
+      before.break_minutes !== after.break_minutes ||
+      floatChanged(before.regular_hours, after.regular_hours) ||
+      floatChanged(before.overtime_hours, after.overtime_hours) ||
+      floatChanged(before.night_diff_hours, after.night_diff_hours) ||
+      floatChanged(before.overtime_night_diff_hours, after.overtime_night_diff_hours) ||
+      before.late_minutes !== after.late_minutes ||
+      before.undertime_minutes !== after.undertime_minutes ||
+      before.status !== after.status;
+
+    if (!changed) continue;
+
+    const inFinalized = isDateFinalized(log.work_date);
+    if (inFinalized) finalizedCount += 1;
+
+    items.push({
+      id: Number(log.id),
+      employee_id: Number(log.employee_id),
+      employee_name: emp.full_name,
+      employee_code: emp.employee_code,
+      work_date: log.work_date,
+      shift_start: effShift.shift_start,
+      shift_end: effShift.shift_end,
+      time_in: log.time_in,
+      time_out: log.time_out,
+      in_finalized_payroll: inFinalized,
+      before,
+      after,
+    });
+  }
+
+  return {
+    total_scanned: logs.length,
+    affected_count: items.length,
+    finalized_count: finalizedCount,
+    items,
+  };
+}

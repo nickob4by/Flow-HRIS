@@ -2,7 +2,13 @@ import crypto from 'node:crypto';
 import { Hono } from 'hono';
 import { hashPassword, hashPin, verifyPassword } from '../tursoDb.ts';
 import { isValidPhotoKey } from '../edgePhotoStorage.ts';
-import { computeAttendanceMetrics, resolveAnnualFactor, round2, toPhtDate } from '../phPayroll.ts';
+import {
+  computeAttendanceMetrics,
+  computeDtrRecalculationDiffs,
+  resolveAnnualFactor,
+  round2,
+  toPhtDate,
+} from '../phPayroll.ts';
 import {
   autoAuditMiddleware,
   clearAuthFailures,
@@ -175,6 +181,108 @@ adminCoreRoutes.use('/corrections/*', requirePermission('approvals'));
 adminCoreRoutes.use('/system/*', requireSuperAdmin);
 adminCoreRoutes.use('/accounts*', requireSuperAdmin);
 adminCoreRoutes.use('/audit-logs*', requireSuperAdmin);
+adminCoreRoutes.use('/dtr/recalculate*', requireSuperAdmin);
+
+async function buildTursoRecalcPreview(
+  db: AppContext['var']['db'],
+  start?: string,
+  end?: string
+) {
+  const where: string[] = ['time_in IS NOT NULL', 'time_out IS NOT NULL'];
+  const args: (string | number)[] = [];
+  if (start && /^\d{4}-\d{2}-\d{2}$/.test(start)) {
+    where.push('work_date >= ?');
+    args.push(start);
+  }
+  if (end && /^\d{4}-\d{2}-\d{2}$/.test(end)) {
+    where.push('work_date <= ?');
+    args.push(end);
+  }
+  const [logs, employees, schedules, finalizedRanges, settings] = await Promise.all([
+    db.all<AttendanceLog>(
+      `SELECT * FROM attendance_logs WHERE ${where.join(' AND ')} ORDER BY work_date DESC, id DESC`,
+      args
+    ),
+    db.all<Pick<Employee, 'id' | 'full_name' | 'employee_code' | 'shift_start' | 'shift_end'>>(
+      'SELECT id, full_name, employee_code, shift_start, shift_end FROM employees'
+    ),
+    db.all<Pick<ShiftSchedule, 'employee_id' | 'work_date' | 'shift_start' | 'shift_end' | 'is_rest_day'>>(
+      'SELECT employee_id, work_date, shift_start, shift_end, is_rest_day FROM shift_schedules'
+    ),
+    db.all<{ period_start: string; period_end: string }>(
+      "SELECT period_start, period_end FROM payroll_runs WHERE status = 'finalized'"
+    ),
+    getSettings(db),
+  ]);
+  const empMap = new Map(employees.map((e) => [Number(e.id), e]));
+  const schedMap = new Map(schedules.map((s) => [`${s.employee_id}:${s.work_date}`, s]));
+  return computeDtrRecalculationDiffs(logs, empMap, schedMap, finalizedRanges, settings);
+}
+
+adminCoreRoutes.get('/dtr/recalculate/preview', async (c) => {
+  const start = c.req.query('start') || undefined;
+  const end = c.req.query('end') || undefined;
+  const preview = await buildTursoRecalcPreview(c.get('db'), start, end);
+  return c.json(preview);
+});
+
+adminCoreRoutes.post('/dtr/recalculate/apply', async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as {
+    start?: string;
+    end?: string;
+    include_finalized?: boolean;
+  };
+  const includeFinalized = Boolean(body.include_finalized);
+  const db = c.get('db');
+  const preview = await buildTursoRecalcPreview(db, body.start, body.end);
+  const targets = preview.items.filter((it) => includeFinalized || !it.in_finalized_payroll);
+  const skippedFinalized = preview.items.length - targets.length;
+
+  if (targets.length > 0) {
+    await db.batch(
+      targets.map((t) => ({
+        sql: `UPDATE attendance_logs
+              SET break_minutes = ?, regular_hours = ?, overtime_hours = ?, night_diff_hours = ?,
+                  overtime_night_diff_hours = ?, late_minutes = ?, undertime_minutes = ?, status = ?
+              WHERE id = ?`,
+        args: [
+          t.after.break_minutes,
+          t.after.regular_hours,
+          t.after.overtime_hours,
+          t.after.night_diff_hours,
+          t.after.overtime_night_diff_hours,
+          t.after.late_minutes,
+          t.after.undertime_minutes,
+          t.after.status,
+          t.id,
+        ],
+      }))
+    );
+  }
+
+  await logAudit(c, {
+    category: 'dtr',
+    action: 'dtr.recalculated',
+    entityType: 'attendance_log',
+    entityId: null,
+    summary: `Recalculated ${targets.length} attendance log(s) using current payroll rules${skippedFinalized > 0 ? ` (skipped ${skippedFinalized} finalized)` : ''}`,
+    details: {
+      total_scanned: preview.total_scanned,
+      updated_count: targets.length,
+      skipped_finalized: skippedFinalized,
+      include_finalized: includeFinalized,
+      date_range: body.start || body.end ? { start: body.start ?? null, end: body.end ?? null } : 'all',
+      sample_ids: targets.slice(0, 20).map((t) => t.id),
+    },
+  });
+
+  return c.json({
+    ok: true,
+    updated_count: targets.length,
+    skipped_finalized: skippedFinalized,
+    message: `Updated ${targets.length} DTR record(s).${skippedFinalized > 0 ? ` Skipped ${skippedFinalized} in finalized payroll cutoffs.` : ''}`,
+  });
+});
 
 adminCoreRoutes.get('/audit-logs', async (c) => {
   const db = c.get('db');

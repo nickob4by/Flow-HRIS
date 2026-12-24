@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
+  Calculator,
   Check,
   Eye,
   EyeOff,
@@ -19,6 +20,7 @@ import { apiFetch } from '../../lib/api';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { NotificationBanner } from '../NotificationBanner';
 import { AuditLogPanel } from './AuditLogPanel';
+import { DtrRecalculatePanel } from './DtrRecalculatePanel';
 import {
   ADMIN_PERMISSION_META,
   ALL_ADMIN_PERMISSIONS,
@@ -56,7 +58,7 @@ const PERM_LABEL_MAP = new Map<AdminPermission, string>(
 );
 
 export function AccountsTab({ currentAdmin, onCurrentAdminUpdated }: AccountsTabProps) {
-  const [subTab, setSubTab] = useState<'accounts' | 'logs'>('accounts');
+  const [subTab, setSubTab] = useState<'accounts' | 'logs' | 'recalc'>('accounts');
   const [accounts, setAccounts] = useState<AdminAccountRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -338,10 +340,26 @@ export function AccountsTab({ currentAdmin, onCurrentAdminUpdated }: AccountsTab
           <History className="h-4 w-4" aria-hidden="true" />
           Activity Log
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'recalc'}
+          onClick={() => setSubTab('recalc')}
+          className={`inline-flex min-h-[40px] flex-1 sm:min-h-0 sm:flex-none items-center justify-center gap-2 rounded-lg px-4 py-1.5 text-sm font-semibold transition ${
+            subTab === 'recalc'
+              ? 'bg-[var(--surface)] text-[var(--ink)] shadow-xs ring-1 ring-[var(--border)]'
+              : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+          }`}
+        >
+          <Calculator className="h-4 w-4" aria-hidden="true" />
+          Recalculate DTR
+        </button>
       </div>
 
       {subTab === 'logs' ? (
         <AuditLogPanel />
+      ) : subTab === 'recalc' ? (
+        <DtrRecalculatePanel />
       ) : (
         <>
 
