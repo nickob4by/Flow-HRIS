@@ -197,7 +197,9 @@ export function computeAttendanceMetrics(
     };
   }
 
-  const grossMins = Math.max(0, Math.round((timeOutMs - timeInMs) / 60000));
+  // Early time-in does not count toward paid hours, OT, or NSD; payroll starts at scheduled shift start.
+  const effectiveTimeInMs = Math.max(timeInMs, schedStartMs);
+  const grossMins = Math.max(0, Math.round((timeOutMs - effectiveTimeInMs) / 60000));
   // Auto-deduct unpaid meal break if enabled and employee worked >= 5 hours without punching a break
   if (
     settings.auto_deduct_break &&
@@ -221,28 +223,38 @@ export function computeAttendanceMetrics(
   const effectiveLateMinutes = Math.min(lateMinutes, unworkedMins);
   const undertimeMinutes = Math.max(0, unworkedMins - effectiveLateMinutes);
 
+  const effectiveBreakOutMs =
+    breakOutMs !== null ? Math.max(breakOutMs, effectiveTimeInMs) : null;
+  const effectiveBreakInMs = breakInMs !== null ? Math.min(breakInMs, timeOutMs) : null;
+
   const nightDiffHours = computeNightDiffHours(
     workDate,
-    timeInMs,
+    effectiveTimeInMs,
     timeOutMs,
-    breakOutMs,
-    breakInMs
+    effectiveBreakOutMs,
+    effectiveBreakInMs
   );
 
   let overtimeNightDiffHours = 0;
-  if (overtimeHours > 0 && timeOutMs > timeInMs) {
-    // Determine when the OT portion begins (after stdMins of net work)
-    const rawStdBoundaryMs = timeInMs + stdMins * 60000;
+  if (overtimeHours > 0 && timeOutMs > effectiveTimeInMs) {
+    // Determine when the OT portion begins (after stdMins of net work from effective start)
+    const rawStdBoundaryMs = effectiveTimeInMs + stdMins * 60000;
     const breakBeforeBoundary =
-      breakOutMs && breakInMs && breakInMs > breakOutMs && breakOutMs < rawStdBoundaryMs
-        ? breakMinutes
+      effectiveBreakOutMs &&
+      effectiveBreakInMs &&
+      effectiveBreakInMs > effectiveBreakOutMs &&
+      effectiveBreakOutMs < rawStdBoundaryMs
+        ? Math.min(breakMinutes, Math.round((effectiveBreakInMs - effectiveBreakOutMs) / 60000))
         : !breakOutMs && breakMinutes > 0
           ? breakMinutes
           : 0;
-    const otStartMs = Math.min(timeOutMs, timeInMs + (stdMins + breakBeforeBoundary) * 60000);
+    const otStartMs = Math.min(
+      timeOutMs,
+      effectiveTimeInMs + (stdMins + breakBeforeBoundary) * 60000
+    );
     overtimeNightDiffHours = Math.min(
       nightDiffHours,
-      computeNightDiffHours(workDate, otStartMs, timeOutMs, breakOutMs, breakInMs)
+      computeNightDiffHours(workDate, otStartMs, timeOutMs, effectiveBreakOutMs, effectiveBreakInMs)
     );
   }
 

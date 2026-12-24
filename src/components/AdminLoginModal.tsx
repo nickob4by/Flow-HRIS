@@ -2,14 +2,16 @@ import { useEffect, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { ArrowRight, Eye, EyeOff, Loader2, ShieldCheck, X } from 'lucide-react';
 import { apiFetch, setAdminToken } from '../lib/api';
 import { NotificationBanner } from './NotificationBanner';
+import type { AdminProfile } from '../../server/types';
 
 interface AdminLoginModalProps {
   open: boolean;
   onClose: () => void;
-  onSuccess: (admin: { username: string; fullName: string }) => void;
+  onSuccess: (admin: AdminProfile) => void;
 }
 
 export function AdminLoginModal({ open, onClose, onSuccess }: AdminLoginModalProps) {
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [capsLockOn, setCapsLockOn] = useState(false);
@@ -18,6 +20,7 @@ export function AdminLoginModal({ open, onClose, onSuccess }: AdminLoginModalPro
 
   useEffect(() => {
     if (!open) {
+      setUsername('');
       setPassword('');
       setShowPassword(false);
       setCapsLockOn(false);
@@ -48,12 +51,13 @@ export function AdminLoginModal({ open, onClose, onSuccess }: AdminLoginModalPro
     try {
       const data = await apiFetch<{
         token: string;
-        admin: { username: string; fullName: string };
+        admin: AdminProfile;
       }>('/api/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ password }),
+        body: JSON.stringify({ username: username.trim().toLowerCase(), password }),
       });
       setAdminToken(data.token);
+      setUsername('');
       setPassword('');
       onSuccess(data.admin);
     } catch (err) {
@@ -112,10 +116,35 @@ export function AdminLoginModal({ open, onClose, onSuccess }: AdminLoginModalPro
           <div className="space-y-3.5 px-6 pb-6">
             <div>
               <label
+                htmlFor="admin-login-username"
+                className="block text-[13px] font-medium text-[var(--ink-secondary)]"
+              >
+                Username
+              </label>
+              <input
+                id="admin-login-username"
+                type="text"
+                value={username}
+                onChange={(e) => {
+                  setUsername(e.target.value);
+                  if (error) setError('');
+                }}
+                placeholder="Enter username"
+                autoComplete="username"
+                autoCapitalize="none"
+                spellCheck={false}
+                required
+                autoFocus
+                className="hris-input mt-1.5 w-full px-3.5 py-2.5 text-sm"
+              />
+            </div>
+
+            <div>
+              <label
                 htmlFor="admin-login-password"
                 className="block text-[13px] font-medium text-[var(--ink-secondary)]"
               >
-                Admin Password
+                Password
               </label>
               <div className="relative mt-1.5">
                 <input
@@ -131,7 +160,6 @@ export function AdminLoginModal({ open, onClose, onSuccess }: AdminLoginModalPro
                   placeholder="Enter password"
                   autoComplete="current-password"
                   required
-                  autoFocus
                   className="hris-input w-full py-2.5 pl-3.5 pr-11 text-sm"
                 />
                 <button

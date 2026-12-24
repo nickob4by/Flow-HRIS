@@ -7,8 +7,10 @@ import {
   shiftIsoDate,
 } from '../phPayroll.ts';
 import {
+  autoAuditMiddleware,
   getSettings,
   requireAdmin,
+  requirePermission,
   type AppBindings,
   type AppVariables,
 } from '../edgeContext.ts';
@@ -26,7 +28,7 @@ import type {
 
 export const adminPayrollRoutes = new Hono<{ Bindings: AppBindings; Variables: AppVariables }>();
 
-adminPayrollRoutes.use('*', requireAdmin);
+adminPayrollRoutes.use('*', requireAdmin, requirePermission('payroll'), autoAuditMiddleware);
 
 function hydratePayrollItem<T extends Record<string, unknown>>(row: T | undefined) {
   if (!row) return row;

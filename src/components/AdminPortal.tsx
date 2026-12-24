@@ -9,16 +9,19 @@ import {
   CheckCircle2,
   CheckSquare,
   Clock,
+  KeyRound,
   LayoutDashboard,
   Lock,
   Menu,
   Settings,
+  ShieldCheck,
   Users,
   X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { formatDurationMinutes, formatPeso, formatTimePht } from '../lib/format';
 import { ThemeToggle } from './ThemeToggle';
+import { NotificationBanner } from './NotificationBanner';
 import { EmployeesTab } from './admin/EmployeesTab';
 import { SchedulesTab } from './admin/SchedulesTab';
 import { DtrTab } from './admin/DtrTab';
@@ -26,17 +29,16 @@ import { PayrollTab } from './admin/PayrollTab';
 import { ApprovalsTab } from './admin/ApprovalsTab';
 import { HolidaysTab } from './admin/HolidaysTab';
 import { SettingsTab } from './admin/SettingsTab';
-import type { AttendanceLog, Holiday } from '../../server/types';
+import { AccountsTab } from './admin/AccountsTab';
+import {
+  hasAdminPermission,
+  type AdminPermission,
+  type AdminProfile,
+  type AttendanceLog,
+  type Holiday,
+} from '../../server/types';
 
-type AdminTab =
-  | 'dashboard'
-  | 'employees'
-  | 'schedules'
-  | 'dtr'
-  | 'payroll'
-  | 'approvals'
-  | 'holidays'
-  | 'settings';
+type AdminTab = AdminPermission | 'administrator';
 
 type RosterFilter = 'all' | 'on_shift' | 'late' | 'undertime' | 'not_in' | 'off';
 
@@ -115,21 +117,15 @@ interface DashboardData {
 }
 
 interface AdminPortalProps {
-  adminName: string;
+  admin: AdminProfile;
+  onAdminUpdated?: (admin: AdminProfile) => void;
   onLockToKiosk: () => void;
 }
 
-export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
-  const [tab, setTab] = useState<AdminTab>('dashboard');
-  const [tabDir, setTabDir] = useState<'down' | 'up'>('down');
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [dash, setDash] = useState<DashboardData | null>(null);
-  const [overviewBranchId, setOverviewBranchId] = useState<number | 'all'>('all');
-  const [payrollBranchTarget, setPayrollBranchTarget] = useState<number | null>(null);
-  const [rosterFilter, setRosterFilter] = useState<RosterFilter>('all');
-  const [dtrFocus, setDtrFocus] = useState<{ employeeId: number; workDate: string } | null>(null);
-  const sidebarBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
-  const [sidebarPill, setSidebarPill] = useState<{ top: number; height: number } | null>(null);
+export function AdminPortal({ admin, onAdminUpdated, onLockToKiosk }: AdminPortalProps) {
+  const isSuperAdmin = admin.role === 'superadmin';
+  const canAccessTab = (id: AdminTab): boolean =>
+    id === 'administrator' ? isSuperAdmin : hasAdminPermission(admin, id);
 
   const tabOrder: AdminTab[] = [
     'dashboard',
@@ -139,11 +135,40 @@ export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
     'payroll',
     'approvals',
     'holidays',
+    'administrator',
     'settings',
   ];
+  const allowedTabOrder = tabOrder.filter(canAccessTab);
+  const firstAllowedTab: AdminTab = allowedTabOrder[0] ?? 'dashboard';
+
+  const [tab, setTab] = useState<AdminTab>(firstAllowedTab);
+  const [tabDir, setTabDir] = useState<'down' | 'up'>('down');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [dash, setDash] = useState<DashboardData | null>(null);
+  const [fallbackPendingCount, setFallbackPendingCount] = useState(0);
+  const [overviewBranchId, setOverviewBranchId] = useState<number | 'all'>('all');
+  const [payrollBranchTarget, setPayrollBranchTarget] = useState<number | null>(null);
+  const [rosterFilter, setRosterFilter] = useState<RosterFilter>('all');
+  const [dtrFocus, setDtrFocus] = useState<{ employeeId: number; workDate: string } | null>(null);
+  const sidebarBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const [sidebarPill, setSidebarPill] = useState<{ top: number; height: number } | null>(null);
+
+  // Self password modal (so staff without Settings access can still change their own password)
+  const [pwdModalOpen, setPwdModalOpen] = useState(false);
+  const [curPwd, setCurPwd] = useState('');
+  const [newPwd, setNewPwd] = useState('');
+  const [pwdSaving, setPwdSaving] = useState(false);
+  const [pwdMsg, setPwdMsg] = useState('');
+  const [pwdErr, setPwdErr] = useState('');
+
+  useEffect(() => {
+    if (!canAccessTab(tab) && allowedTabOrder.length > 0) {
+      setTab(allowedTabOrder[0]);
+    }
+  }, [admin.id, admin.role, admin.permissions.join(',')]);
 
   const switchTab = (next: AdminTab) => {
-    if (next === tab) return;
+    if (next === tab || !canAccessTab(next)) return;
     setTabDir(tabOrder.indexOf(next) >= tabOrder.indexOf(tab) ? 'down' : 'up');
     setTab(next);
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
@@ -154,35 +179,81 @@ export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
     if (el) {
       setSidebarPill({ top: el.offsetTop, height: el.offsetHeight });
     }
-  }, [tab]);
+  }, [tab, allowedTabOrder.join(',')]);
 
   const openDtrFor = (employeeId: number, workDate: string) => {
+    if (!canAccessTab('dtr')) return;
     setDtrFocus({ employeeId, workDate });
     switchTab('dtr');
   };
 
   const openPayrollForBranch = (branchId: number) => {
+    if (!canAccessTab('payroll')) return;
     setPayrollBranchTarget(branchId);
     switchTab('payroll');
   };
 
   const refreshDash = (branchOverride: number | 'all' = overviewBranchId) => {
-    const url =
-      branchOverride === 'all'
-        ? '/api/admin/dashboard'
-        : `/api/admin/dashboard?branch_id=${branchOverride}`;
-    apiFetch<DashboardData>(url, { auth: true })
-      .then(setDash)
-      .catch(() => {});
+    if (canAccessTab('dashboard')) {
+      const url =
+        branchOverride === 'all'
+          ? '/api/admin/dashboard'
+          : `/api/admin/dashboard?branch_id=${branchOverride}`;
+      apiFetch<DashboardData>(url, { auth: true })
+        .then(setDash)
+        .catch(() => {});
+    } else if (canAccessTab('approvals')) {
+      apiFetch<{
+        leaves: Array<{ status: string }>;
+        overtimes: Array<{ status: string }>;
+        corrections: Array<{ status: string }>;
+      }>('/api/admin/requests', { auth: true })
+        .then((res) => {
+          const total =
+            res.leaves.filter((r) => r.status === 'pending').length +
+            res.overtimes.filter((r) => r.status === 'pending').length +
+            res.corrections.filter((r) => r.status === 'pending').length;
+          setFallbackPendingCount(total);
+        })
+        .catch(() => {});
+    }
   };
 
   useEffect(() => {
     refreshDash(overviewBranchId);
-  }, [tab, overviewBranchId]);
+  }, [tab, overviewBranchId, admin.id, admin.role, admin.permissions.join(',')]);
 
-  const pendingCount = dash?.stats.pendingRequests ?? 0;
+  const handleSelfPasswordChange = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (pwdSaving) return;
+    setPwdMsg('');
+    setPwdErr('');
+    if (newPwd.length < 6) {
+      setPwdErr('New password must be at least 6 characters.');
+      return;
+    }
+    setPwdSaving(true);
+    try {
+      const res = await apiFetch<{ message: string }>('/api/auth/change-password', {
+        method: 'POST',
+        auth: true,
+        body: JSON.stringify({ current_password: curPwd, new_password: newPwd }),
+      });
+      setPwdMsg(res.message);
+      setCurPwd('');
+      setNewPwd('');
+    } catch (err) {
+      setPwdErr((err as Error).message);
+    } finally {
+      setPwdSaving(false);
+    }
+  };
 
-  const navItems: Array<{
+  const pendingCount = canAccessTab('dashboard')
+    ? (dash?.stats.pendingRequests ?? 0)
+    : fallbackPendingCount;
+
+  const allNavItems: Array<{
     id: AdminTab;
     label: string;
     icon: typeof LayoutDashboard;
@@ -195,8 +266,11 @@ export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
     { id: 'payroll', label: 'Payroll', icon: Banknote },
     { id: 'approvals', label: 'Approvals', icon: CheckSquare, badge: pendingCount },
     { id: 'holidays', label: 'Holidays', icon: Calendar },
+    { id: 'administrator', label: 'Administrator', icon: ShieldCheck },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
+
+  const navItems = allNavItems.filter((item) => canAccessTab(item.id));
 
   const todayRoster = dash?.todayRoster ?? [];
   const filteredRoster = todayRoster.filter((r) => {
@@ -310,10 +384,30 @@ export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
           })}
         </nav>
 
-        <div className="border-t border-[var(--border)] p-4 space-y-3">
-          <p className="text-xs text-[var(--ink-muted)] truncate">
-            Signed in as <span className="font-semibold text-[var(--ink)]">{adminName}</span>
-          </p>
+        <div className="border-t border-[var(--border)] p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="truncate text-xs font-semibold text-[var(--ink)]">{admin.fullName}</p>
+              <p className="truncate font-mono text-[11px] text-[var(--ink-muted)]">
+                @{admin.username} · {isSuperAdmin ? 'Admin' : 'Staff'}
+              </p>
+            </div>
+            <button
+              type="button"
+              title="Change my password"
+              aria-label="Change my password"
+              onClick={() => {
+                setPwdMsg('');
+                setPwdErr('');
+                setCurPwd('');
+                setNewPwd('');
+                setPwdModalOpen(true);
+              }}
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]"
+            >
+              <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
           <button
             type="button"
             onClick={onLockToKiosk}
@@ -422,9 +516,32 @@ export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
                 })}
               </nav>
               <div className="border-t border-[var(--border)] p-4 space-y-2.5">
-                <p className="truncate text-xs text-[var(--ink-muted)]">
-                  Signed in as <span className="font-semibold text-[var(--ink)]">{adminName}</span>
-                </p>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-semibold text-[var(--ink)]">
+                      {admin.fullName}
+                    </p>
+                    <p className="truncate font-mono text-[11px] text-[var(--ink-muted)]">
+                      @{admin.username} · {isSuperAdmin ? 'Admin' : 'Staff'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    title="Change my password"
+                    aria-label="Change my password"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      setPwdMsg('');
+                      setPwdErr('');
+                      setCurPwd('');
+                      setNewPwd('');
+                      setPwdModalOpen(true);
+                    }}
+                    className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface)] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]"
+                  >
+                    <KeyRound className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
                 <button
                   type="button"
                   onClick={() => {
@@ -443,7 +560,7 @@ export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
 
         <main className="mx-auto flex-1 p-5 sm:p-8 max-w-7xl w-full">
           <div key={tab} className={tabDir === 'down' ? 'tab-enter-down' : 'tab-enter-up'}>
-            {tab === 'dashboard' && (
+            {tab === 'dashboard' && canAccessTab('dashboard') && (
             <div className="space-y-6">
               {/* Header + Cutoff & Holiday Context Strip */}
               <div className="hris-page-header flex flex-wrap items-end justify-between gap-3">
@@ -466,7 +583,7 @@ export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
                     {dash.nextHoliday && (
                       <button
                         type="button"
-                        onClick={() => setTab('holidays')}
+                        onClick={() => switchTab('holidays')}
                         className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)]"
                       >
                         <Calendar className="h-3.5 w-3.5 text-[var(--warn)]" aria-hidden="true" />
@@ -539,7 +656,7 @@ export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
               <div className="hris-panel grid grid-cols-2 divide-y divide-[var(--border)] sm:grid-cols-4 sm:divide-x sm:divide-y-0 overflow-hidden">
                 <button
                   type="button"
-                  onClick={() => setTab('employees')}
+                  onClick={() => switchTab('employees')}
                   className="group p-5 text-left transition hover:bg-[var(--surface-hover)]"
                 >
                   <div className="flex items-center justify-between">
@@ -557,7 +674,7 @@ export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
 
                 <button
                   type="button"
-                  onClick={() => setTab('dtr')}
+                  onClick={() => switchTab('dtr')}
                   className="group p-5 text-left transition hover:bg-[var(--surface-hover)]"
                 >
                   <div className="flex items-center justify-between">
@@ -583,7 +700,7 @@ export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
 
                 <button
                   type="button"
-                  onClick={() => setTab('approvals')}
+                  onClick={() => switchTab('approvals')}
                   className="group p-5 text-left transition hover:bg-[var(--surface-hover)]"
                 >
                   <div className="flex items-center justify-between">
@@ -604,7 +721,7 @@ export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
 
                 <button
                   type="button"
-                  onClick={() => setTab('payroll')}
+                  onClick={() => switchTab('payroll')}
                   className="group p-5 text-left transition hover:bg-[var(--surface-hover)]"
                 >
                   <div className="flex items-center justify-between">
@@ -845,7 +962,7 @@ export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
                     </div>
                     <button
                       type="button"
-                      onClick={() => setTab('dtr')}
+                      onClick={() => switchTab('dtr')}
                       className="inline-flex min-h-[44px] sm:min-h-0 items-center px-2 text-xs font-semibold text-[var(--accent)] hover:underline"
                     >
                       Review DTR →
@@ -902,23 +1019,137 @@ export function AdminPortal({ adminName, onLockToKiosk }: AdminPortalProps) {
             </div>
           )}
 
-          {tab === 'employees' && <EmployeesTab />}
-          {tab === 'schedules' && <SchedulesTab />}
-          {tab === 'dtr' && (
+          {tab === 'employees' && canAccessTab('employees') && <EmployeesTab />}
+          {tab === 'schedules' && canAccessTab('schedules') && <SchedulesTab />}
+          {tab === 'dtr' && canAccessTab('dtr') && (
             <DtrTab focusTarget={dtrFocus} onFocusConsumed={() => setDtrFocus(null)} />
           )}
-          {tab === 'payroll' && (
+          {tab === 'payroll' && canAccessTab('payroll') && (
             <PayrollTab
               initialBranchId={payrollBranchTarget}
               onInitialBranchConsumed={() => setPayrollBranchTarget(null)}
             />
           )}
-          {tab === 'approvals' && <ApprovalsTab onDecision={refreshDash} />}
-            {tab === 'holidays' && <HolidaysTab />}
-            {tab === 'settings' && <SettingsTab />}
+          {tab === 'approvals' && canAccessTab('approvals') && (
+            <ApprovalsTab onDecision={refreshDash} />
+          )}
+          {tab === 'holidays' && canAccessTab('holidays') && <HolidaysTab />}
+          {tab === 'settings' && canAccessTab('settings') && (
+            <SettingsTab isSuperAdmin={isSuperAdmin} />
+          )}
+          {tab === 'administrator' && isSuperAdmin && (
+            <AccountsTab currentAdmin={admin} onCurrentAdminUpdated={onAdminUpdated} />
+          )}
           </div>
         </main>
       </div>
+
+      {/* Self-service Change Password modal */}
+      {pwdModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="self-pwd-title"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !pwdSaving) setPwdModalOpen(false);
+          }}
+        >
+          <div className="hris-panel kiosk-fade-up w-full max-w-md overflow-hidden shadow-2xl">
+            <div className="flex items-start justify-between gap-4 border-b border-[var(--border)] px-6 py-4">
+              <div>
+                <h3 id="self-pwd-title" className="text-base font-semibold text-[var(--ink)]">
+                  Change My Password
+                </h3>
+                <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                  Signed in as @{admin.username}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPwdModalOpen(false)}
+                disabled={pwdSaving}
+                aria-label="Close dialog"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink)]"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+            <form onSubmit={handleSelfPasswordChange}>
+              <div className="space-y-3 px-6 py-5">
+                <div>
+                  <label
+                    htmlFor="self-cur-pwd"
+                    className="block text-xs font-semibold text-[var(--ink-secondary)]"
+                  >
+                    Current Password
+                  </label>
+                  <input
+                    id="self-cur-pwd"
+                    type="password"
+                    value={curPwd}
+                    onChange={(e) => setCurPwd(e.target.value)}
+                    autoComplete="current-password"
+                    required
+                    autoFocus
+                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="self-new-pwd"
+                    className="block text-xs font-semibold text-[var(--ink-secondary)]"
+                  >
+                    New Password
+                  </label>
+                  <input
+                    id="self-new-pwd"
+                    type="password"
+                    value={newPwd}
+                    onChange={(e) => setNewPwd(e.target.value)}
+                    placeholder="At least 6 characters"
+                    autoComplete="new-password"
+                    required
+                    minLength={6}
+                    className="hris-input mt-1 w-full px-3 py-2 text-sm"
+                  />
+                </div>
+                {pwdMsg && (
+                  <NotificationBanner
+                    variant="success"
+                    message={pwdMsg}
+                    onDismiss={() => setPwdMsg('')}
+                  />
+                )}
+                {pwdErr && (
+                  <NotificationBanner
+                    variant="error"
+                    message={pwdErr}
+                    onDismiss={() => setPwdErr('')}
+                  />
+                )}
+              </div>
+              <div className="flex items-center justify-end gap-2.5 border-t border-[var(--border)] bg-[var(--surface-subtle)]/65 px-6 py-4">
+                <button
+                  type="button"
+                  onClick={() => setPwdModalOpen(false)}
+                  disabled={pwdSaving}
+                  className="hris-btn-secondary px-4 py-2 text-sm"
+                >
+                  Close
+                </button>
+                <button
+                  type="submit"
+                  disabled={pwdSaving}
+                  className="hris-btn-primary px-4 py-2 text-sm"
+                >
+                  {pwdSaving ? 'Updating...' : 'Update Password'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

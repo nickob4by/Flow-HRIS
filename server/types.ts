@@ -287,3 +287,151 @@ export interface PayrollItem {
   adjustment_notes: string;
   is_adjusted: number;
 }
+
+export type AdminRole = 'superadmin' | 'staff';
+
+export type AdminPermission =
+  | 'dashboard'
+  | 'employees'
+  | 'schedules'
+  | 'dtr'
+  | 'payroll'
+  | 'approvals'
+  | 'holidays'
+  | 'settings';
+
+export const ALL_ADMIN_PERMISSIONS: readonly AdminPermission[] = [
+  'dashboard',
+  'employees',
+  'schedules',
+  'dtr',
+  'payroll',
+  'approvals',
+  'holidays',
+  'settings',
+];
+
+export const ADMIN_PERMISSION_META: ReadonlyArray<{
+  id: AdminPermission;
+  label: string;
+  description: string;
+}> = [
+  { id: 'dashboard', label: 'Overview', description: 'Live roster, stats, and exceptions' },
+  { id: 'employees', label: 'Employees', description: 'Profiles, rates, PINs, and status' },
+  { id: 'schedules', label: 'Schedules', description: 'Weekly shifts and shift presets' },
+  { id: 'dtr', label: 'DTR & Attendance', description: 'Logs, proof photos, and undertime review' },
+  { id: 'payroll', label: 'Payroll', description: 'Runs, adjustments, payslips, and finalization' },
+  { id: 'approvals', label: 'Approvals', description: 'Leave, overtime, and correction requests' },
+  { id: 'holidays', label: 'Holidays', description: 'Regular and special non-working dates' },
+  { id: 'settings', label: 'Settings', description: 'Company info, branches, departments, rules' },
+];
+
+export interface AdminProfile {
+  id: number;
+  username: string;
+  fullName: string;
+  role: AdminRole;
+  permissions: AdminPermission[];
+  isActive: boolean;
+}
+
+export type AuditCategory =
+  | 'approvals'
+  | 'dtr'
+  | 'payroll'
+  | 'employees'
+  | 'schedules'
+  | 'holidays'
+  | 'settings'
+  | 'accounts'
+  | 'system';
+
+export interface AuditLogEntry {
+  id: number;
+  actor_admin_id: number | null;
+  actor_username: string;
+  actor_name: string;
+  category: AuditCategory;
+  action: string;
+  entity_type: string;
+  entity_id: string | number | null;
+  summary: string;
+  details: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface AdminAccountRow {
+  id: number;
+  username: string;
+  full_name: string;
+  role: AdminRole;
+  permissions: AdminPermission[];
+  is_active: number;
+  created_at: string;
+  updated_at?: string;
+}
+
+const VALID_PERMISSION_SET = new Set<string>(ALL_ADMIN_PERMISSIONS);
+
+export function normalizePermissions(input: unknown): AdminPermission[] {
+  let raw: unknown = input;
+  if (typeof raw === 'string') {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<AdminPermission>();
+  for (const item of raw) {
+    if (typeof item === 'string' && VALID_PERMISSION_SET.has(item)) {
+      seen.add(item as AdminPermission);
+    }
+  }
+  return ALL_ADMIN_PERMISSIONS.filter((p) => seen.has(p));
+}
+
+export function normalizeAdminRole(role: unknown): AdminRole {
+  return role === 'superadmin' ? 'superadmin' : 'staff';
+}
+
+export function hasAdminPermission(
+  admin: Pick<AdminProfile, 'role' | 'permissions'> | undefined,
+  perm: AdminPermission
+): boolean {
+  if (!admin) return false;
+  if (admin.role === 'superadmin') return true;
+  return admin.permissions.includes(perm);
+}
+
+export function hasAnyAdminPermission(
+  admin: Pick<AdminProfile, 'role' | 'permissions'> | undefined,
+  perms: readonly AdminPermission[]
+): boolean {
+  if (!admin) return false;
+  if (admin.role === 'superadmin') return true;
+  return perms.some((p) => admin.permissions.includes(p));
+}
+
+export function toAdminProfile(row: {
+  id: number;
+  username: string;
+  full_name: string;
+  role?: string | null;
+  permissions_json?: string | null;
+  is_active?: number | null;
+}): AdminProfile {
+  const role = normalizeAdminRole(row.role);
+  return {
+    id: Number(row.id),
+    username: row.username,
+    fullName: row.full_name,
+    role,
+    permissions:
+      role === 'superadmin'
+        ? [...ALL_ADMIN_PERMISSIONS]
+        : normalizePermissions(row.permissions_json),
+    isActive: row.is_active === undefined || row.is_active === null ? true : Boolean(row.is_active),
+  };
+}

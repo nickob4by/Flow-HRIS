@@ -73,16 +73,12 @@ function formatBackupTimestamp(mtime?: string): string {
   return `${dateStr}, ${timeStr}`;
 }
 
-export function SettingsTab() {
+export function SettingsTab({ isSuperAdmin = false }: { isSuperAdmin?: boolean }) {
   const [section, setSection] = useState<SettingsSection>('company');
   const [sectionDir, setSectionDir] = useState<'forward' | 'backward'>('forward');
-  const sectionOrder: SettingsSection[] = [
-    'company',
-    'branches',
-    'payroll',
-    'security',
-    'system',
-  ];
+  const sectionOrder: SettingsSection[] = isSuperAdmin
+    ? ['company', 'branches', 'payroll', 'security', 'system']
+    : ['company', 'branches', 'payroll', 'security'];
   const switchSection = (next: SettingsSection) => {
     if (next === section) return;
     setSectionDir(sectionOrder.indexOf(next) >= sectionOrder.indexOf(section) ? 'forward' : 'backward');
@@ -152,8 +148,10 @@ export function SettingsTab() {
       setSettings(d.settings)
     );
     loadBranches();
-    loadSystemInfo();
-  }, []);
+    if (isSuperAdmin) {
+      loadSystemInfo();
+    }
+  }, [isSuperAdmin]);
 
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
@@ -340,7 +338,9 @@ export function SettingsTab() {
     { id: 'branches', label: 'Branches', icon: Building2, badge: branches.length },
     { id: 'payroll', label: 'Payroll & Rules', icon: Banknote },
     { id: 'security', label: 'Security', icon: Shield },
-    { id: 'system', label: 'System & Backup', icon: Server },
+    ...(isSuperAdmin
+      ? [{ id: 'system' as SettingsSection, label: 'System & Backup', icon: Server }]
+      : []),
   ];
 
   return (
@@ -1213,7 +1213,7 @@ export function SettingsTab() {
       )}
 
       {/* 5. SYSTEM, BACKUP & PRODUCTION RESET */}
-      {section === 'system' && (
+      {isSuperAdmin && section === 'system' && (
         <div className="space-y-5">
           {sysMsg && (
             <NotificationBanner

@@ -1,3 +1,4 @@
+import { ALL_ADMIN_PERMISSIONS } from './types.ts';
 import crypto from 'node:crypto';
 
 export type SqlArg = string | number | boolean | Uint8Array | null | undefined;
@@ -246,7 +247,11 @@ export async function ensureTursoInitialized(
         username TEXT NOT NULL UNIQUE,
         password_hash TEXT NOT NULL,
         full_name TEXT NOT NULL,
-        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        role TEXT NOT NULL DEFAULT 'staff',
+        permissions_json TEXT NOT NULL DEFAULT '[]',
+        is_active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
 
       CREATE TABLE IF NOT EXISTS admin_sessions (
@@ -257,6 +262,23 @@ export async function ensureTursoInitialized(
         expires_at INTEGER NOT NULL,
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
+
+      CREATE TABLE IF NOT EXISTS audit_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        actor_admin_id INTEGER,
+        actor_username TEXT NOT NULL,
+        actor_name TEXT NOT NULL,
+        category TEXT NOT NULL,
+        action TEXT NOT NULL,
+        entity_type TEXT NOT NULL DEFAULT '',
+        entity_id TEXT,
+        summary TEXT NOT NULL,
+        details_json TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_audit_logs_category ON audit_logs(category);
+      CREATE INDEX IF NOT EXISTS idx_audit_logs_actor ON audit_logs(actor_username);
 
       CREATE TABLE IF NOT EXISTS branches (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -487,6 +509,10 @@ export async function ensureTursoInitialized(
     await ensureTursoColumn('attendance_logs', 'undertime_leave_type', 'TEXT');
     await ensureTursoColumn('attendance_logs', 'undertime_leave_hours', 'REAL NOT NULL DEFAULT 0');
     await ensureTursoColumn('attendance_logs', 'hr_discipline_note', "TEXT NOT NULL DEFAULT ''");
+    await ensureTursoColumn('admins', 'role', "TEXT NOT NULL DEFAULT 'staff'");
+    await ensureTursoColumn('admins', 'permissions_json', "TEXT NOT NULL DEFAULT '[]'");
+    await ensureTursoColumn('admins', 'is_active', 'INTEGER NOT NULL DEFAULT 1');
+    await ensureTursoColumn('admins', 'updated_at', "TEXT NOT NULL DEFAULT ''");
 
     // Seed defaults idempotently (clean fresh DB — no sample employees)
     const hasSettings = await db.get<{ id: number }>('SELECT id FROM settings WHERE id = 1');
@@ -498,9 +524,25 @@ export async function ensureTursoInitialized(
     if (!hasAdmin) {
       const pwd = initialAdminPassword?.trim() || 'admin123';
       await db.run(
-        'INSERT OR IGNORE INTO admins (username, password_hash, full_name) VALUES (?, ?, ?)',
-        ['admin', hashPassword(pwd), 'HR Administrator']
+        "INSERT OR IGNORE INTO admins (username, password_hash, full_name, role, permissions_json, is_active, updated_at) VALUES (?, ?, ?, 'superadmin', ?, 1, datetime('now'))",
+        ['admin', hashPassword(pwd), 'HR Administrator', JSON.stringify(ALL_ADMIN_PERMISSIONS)]
       );
+    } else {
+      const hasSuper = await db.get<{ id: number }>(
+        "SELECT id FROM admins WHERE role = 'superadmin' AND is_active = 1 LIMIT 1"
+      );
+      if (!hasSuper) {
+        const target =
+          (await db.get<{ id: number }>(
+            "SELECT id FROM admins WHERE LOWER(username) = 'admin' LIMIT 1"
+          )) ?? (await db.get<{ id: number }>('SELECT id FROM admins ORDER BY id ASC LIMIT 1'));
+        if (target) {
+          await db.run(
+            "UPDATE admins SET role = 'superadmin', permissions_json = ?, is_active = 1, updated_at = datetime('now') WHERE id = ?",
+            [JSON.stringify(ALL_ADMIN_PERMISSIONS), target.id]
+          );
+        }
+      }
     }
 
     const hasBranch = await db.get<{ id: number }>('SELECT id FROM branches LIMIT 1');

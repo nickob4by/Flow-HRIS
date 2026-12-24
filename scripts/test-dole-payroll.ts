@@ -632,4 +632,75 @@ assert.equal(computeMaternitySalaryDifferential(800, 70000, 105).salaryDifferent
   assert.equal(lookbackLwop.holiday_pay, 0, '7h: LWOP before regular holiday forfeits holiday bonus');
 }
 
+// 8. Early Time-In Clamping: paid time starts strictly at scheduled shift start
+{
+  // 8a. Scheduled 08:00–17:00 PHT (00:00–09:00Z), clocks in 07:30 PHT (prev day 23:30Z), out 17:00 PHT (09:00Z), 1h break
+  const earlyFull = computeAttendanceMetrics(
+    '2026-06-01',
+    '2026-05-31T23:30:00.000Z', // 07:30 PHT
+    '2026-06-01T04:00:00.000Z', // 12:00 PHT
+    '2026-06-01T05:00:00.000Z', // 13:00 PHT
+    '2026-06-01T09:00:00.000Z', // 17:00 PHT
+    { shift_start: '08:00', shift_end: '17:00' },
+    baseSettings
+  );
+  assert.equal(earlyFull.regular_hours, 8, '8a: regular hours capped at 8h');
+  assert.equal(earlyFull.overtime_hours, 0, '8a: 30m early time-in must NOT count as OT');
+  assert.equal(earlyFull.late_minutes, 0);
+  assert.equal(earlyFull.undertime_minutes, 0);
+
+  // 8b. Scheduled 08:00–17:00 PHT, clocks in 07:30 PHT, leaves 16:30 PHT (30m early out), 1h break
+  const earlyInEarlyOut = computeAttendanceMetrics(
+    '2026-06-01',
+    '2026-05-31T23:30:00.000Z', // 07:30 PHT
+    '2026-06-01T04:00:00.000Z', // 12:00 PHT
+    '2026-06-01T05:00:00.000Z', // 13:00 PHT
+    '2026-06-01T08:30:00.000Z', // 16:30 PHT
+    { shift_start: '08:00', shift_end: '17:00' },
+    baseSettings
+  );
+  assert.equal(earlyInEarlyOut.regular_hours, 7.5, '8b: early arrival does not offset leaving 30m early');
+  assert.equal(earlyInEarlyOut.undertime_minutes, 30);
+
+  // 8c. Scheduled 08:00–17:00 PHT, clocks in 07:30 PHT, clocks out 17:30 PHT (30m post-shift OT), 1h break
+  const earlyInWithOt = computeAttendanceMetrics(
+    '2026-06-01',
+    '2026-05-31T23:30:00.000Z', // 07:30 PHT
+    '2026-06-01T04:00:00.000Z', // 12:00 PHT
+    '2026-06-01T05:00:00.000Z', // 13:00 PHT
+    '2026-06-01T09:30:00.000Z', // 17:30 PHT
+    { shift_start: '08:00', shift_end: '17:00' },
+    baseSettings
+  );
+  assert.equal(earlyInWithOt.regular_hours, 8);
+  assert.equal(earlyInWithOt.overtime_hours, 0.5, '8c: only 30m past 17:00 counts as OT, not 1h');
+
+  // 8d. Scheduled 06:00–15:00 PHT, clocks in 05:30 PHT -> 05:30–06:00 must NOT earn NSD
+  const earlyBeforeDawn = computeAttendanceMetrics(
+    '2026-06-01',
+    '2026-05-31T21:30:00.000Z', // 05:30 PHT
+    '2026-06-01T02:00:00.000Z', // 10:00 PHT
+    '2026-06-01T03:00:00.000Z', // 11:00 PHT
+    '2026-06-01T07:00:00.000Z', // 15:00 PHT
+    { shift_start: '06:00', shift_end: '15:00' },
+    baseSettings
+  );
+  assert.equal(earlyBeforeDawn.night_diff_hours, 0, '8d: early arrival before 06:00 does not count as NSD');
+  assert.equal(earlyBeforeDawn.overtime_hours, 0);
+
+  // 8e. Scheduled 08:00–17:00 PHT, clocks in 07:30 PHT, clocks out 07:50 PHT (entirely before shift)
+  const purelyPreShift = computeAttendanceMetrics(
+    '2026-06-01',
+    '2026-05-31T23:30:00.000Z', // 07:30 PHT
+    null,
+    null,
+    '2026-05-31T23:50:00.000Z', // 07:50 PHT
+    { shift_start: '08:00', shift_end: '17:00' },
+    baseSettings
+  );
+  assert.equal(purelyPreShift.regular_hours, 0, '8e: clocking in and out before shift yields 0h');
+  assert.equal(purelyPreShift.overtime_hours, 0);
+  assert.equal(purelyPreShift.undertime_minutes, 480);
+}
+
 console.log('ALL DOLE BWC & LABOR CODE FORMULA TESTS PASSED');

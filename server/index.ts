@@ -33,22 +33,38 @@ import {
   isValidPhotoKey,
   type PhotoStorage,
 } from './photoStorage.ts';
-import type {
-  AttendanceLog,
-  Branch,
-  CompanySettings,
-  Employee,
-  Holiday,
-  LeaveRequest,
-  OtherDeduction,
-  OvertimeRequest,
-  PayrollItem,
-  PayrollRun,
-  PhotoPolicy,
-  PunchAction,
-  ShiftPreset,
-  ShiftSchedule,
+import {
+  ALL_ADMIN_PERMISSIONS,
+  hasAdminPermission,
+  hasAnyAdminPermission,
+  normalizeAdminRole,
+  normalizePermissions,
+  toAdminProfile,
+  type AdminAccountRow,
+  type AdminPermission,
+  type AdminProfile,
+  type AttendanceLog,
+  type AuditCategory,
+  type Branch,
+  type CompanySettings,
+  type Employee,
+  type Holiday,
+  type LeaveRequest,
+  type OtherDeduction,
+  type OvertimeRequest,
+  type PayrollItem,
+  type PayrollRun,
+  type PhotoPolicy,
+  type PunchAction,
+  type ShiftPreset,
+  type ShiftSchedule,
 } from './types.ts';
+
+import {
+  classifyAuditPath,
+  sanitizeAuditPayload,
+  type AuditInput,
+} from './edgeContext.ts';
 
 initDatabase();
 
@@ -200,16 +216,71 @@ function resolveActiveWorkDateAndLog(employeeId: number): {
 }
 
 // Simple in-memory session store for Admin tokens (12h TTL)
-interface AdminSession {
+interface AdminSession extends AdminProfile {
   adminId: number;
-  username: string;
-  fullName: string;
   expiresAt: number;
 }
 const sessions = new Map<string, AdminSession>();
 
 interface AuthedRequest extends Request {
   admin?: AdminSession;
+  auditLogged?: boolean;
+}
+
+function logAudit(req: AuthedRequest, input: AuditInput): void {
+  req.auditLogged = true;
+  try {
+    const admin = req.admin;
+    if (!admin) return;
+    db.prepare(
+      `INSERT INTO audit_logs (actor_admin_id, actor_username, actor_name, category, action, entity_type, entity_id, summary, details_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      admin.adminId,
+      admin.username,
+      admin.fullName,
+      input.category,
+      input.action,
+      input.entityType ?? '',
+      input.entityId !== undefined && input.entityId !== null ? String(input.entityId) : null,
+      input.summary,
+      input.details ? JSON.stringify(input.details) : null,
+      new Date().toISOString()
+    );
+  } catch (err) {
+    console.warn('[AUDIT] Failed to write audit log:', (err as Error).message);
+  }
+}
+
+function autoAuditExpress(req: AuthedRequest, res: Response, next: NextFunction): void {
+  const method = req.method.toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+    next();
+    return;
+  }
+  const bodySnapshot = sanitizeAuditPayload(req.body);
+  res.on('finish', () => {
+    if (!req.auditLogged && res.statusCode >= 200 && res.statusCode < 300) {
+      const meta = classifyAuditPath(req.originalUrl || req.path, method);
+      logAudit(req, {
+        category: meta.category,
+        action: meta.action,
+        entityType: meta.entityType,
+        entityId: meta.entityId,
+        summary: meta.summary,
+        details: bodySnapshot,
+      });
+    }
+  });
+  next();
+}
+
+function purgeAdminSessions(adminId: number, exceptToken?: string): void {
+  for (const [tok, sess] of sessions.entries()) {
+    if (sess.adminId === adminId && tok !== exceptToken) {
+      sessions.delete(tok);
+    }
+  }
 }
 
 function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction): void {
@@ -225,8 +296,88 @@ function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction): vo
     res.status(401).json({ error: 'Session expired. Please sign in again.' });
     return;
   }
-  req.admin = session;
+  const row = db
+    .prepare(
+      'SELECT id, username, full_name, role, permissions_json, is_active FROM admins WHERE id = ?'
+    )
+    .get(session.adminId) as
+    | {
+        id: number;
+        username: string;
+        full_name: string;
+        role: string;
+        permissions_json: string;
+        is_active: number;
+      }
+    | undefined;
+  if (!row || !row.is_active) {
+    sessions.delete(token);
+    res.status(401).json({
+      error:
+        row && !row.is_active
+          ? 'This account has been disabled. Contact an administrator.'
+          : 'Session expired. Please sign in again.',
+    });
+    return;
+  }
+  const profile = toAdminProfile(row);
+  req.admin = {
+    ...profile,
+    adminId: profile.id,
+    expiresAt: session.expiresAt,
+  };
   next();
+}
+
+function requireSuperAdmin(req: AuthedRequest, res: Response, next: NextFunction): void {
+  if (!req.admin || req.admin.role !== 'superadmin') {
+    res.status(403).json({ error: 'Administrator access is required for this action.' });
+    return;
+  }
+  next();
+}
+
+function requirePermission(perm: AdminPermission) {
+  return (req: AuthedRequest, res: Response, next: NextFunction): void => {
+    if (!hasAdminPermission(req.admin, perm)) {
+      res.status(403).json({ error: 'You do not have permission to access this section.' });
+      return;
+    }
+    next();
+  };
+}
+
+function requireAnyPermission(...perms: AdminPermission[]) {
+  return (req: AuthedRequest, res: Response, next: NextFunction): void => {
+    if (!hasAnyAdminPermission(req.admin, perms)) {
+      res.status(403).json({ error: 'You do not have permission to access this section.' });
+      return;
+    }
+    next();
+  };
+}
+
+function writeOnly(mw: (req: AuthedRequest, res: Response, next: NextFunction) => void) {
+  return (req: AuthedRequest, res: Response, next: NextFunction): void => {
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      next();
+      return;
+    }
+    mw(req, res, next);
+  };
+}
+
+function methodGuard(
+  getMw: (req: AuthedRequest, res: Response, next: NextFunction) => void,
+  writeMw: (req: AuthedRequest, res: Response, next: NextFunction) => void
+) {
+  return (req: AuthedRequest, res: Response, next: NextFunction): void => {
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      getMw(req, res, next);
+      return;
+    }
+    writeMw(req, res, next);
+  };
 }
 
 function getSettings(): CompanySettings {
@@ -1395,48 +1546,68 @@ app.post('/api/kiosk/payslips', (req: Request, res: Response) => {
 app.post('/api/auth/login', (req: Request, res: Response) => {
   const { username, password } = req.body as { username?: string; password?: string };
   if (!password) {
-    res.status(400).json({ error: 'Admin password is required.' });
+    res.status(400).json({ error: 'Password is required.' });
     return;
   }
 
-  const rateKey = `admin:${req.ip}`;
+  const targetUser = (username ?? '').trim().toLowerCase() || 'admin';
+  const rateKey = `admin:${req.ip}:${targetUser}`;
   if (isRateLimited(rateKey)) {
     res.status(429).json({ error: 'Too many failed login attempts. Please wait 5 minutes.' });
     return;
   }
 
-  const targetUser = (username ?? 'admin').trim() || 'admin';
   const admin = db
-    .prepare('SELECT * FROM admins WHERE username = ?')
+    .prepare('SELECT * FROM admins WHERE LOWER(username) = ?')
     .get(targetUser) as
-    | { id: number; username: string; password_hash: string; full_name: string }
+    | {
+        id: number;
+        username: string;
+        password_hash: string;
+        full_name: string;
+        role: string;
+        permissions_json: string;
+        is_active: number;
+      }
     | undefined;
 
   if (!admin || !verifyPassword(password, admin.password_hash)) {
     recordAuthFailure(rateKey);
-    res.status(401).json({ error: 'Invalid admin password.' });
+    res.status(401).json({ error: 'Invalid username or password.' });
+    return;
+  }
+  if (!admin.is_active) {
+    res.status(403).json({ error: 'This account has been disabled. Contact an administrator.' });
     return;
   }
   clearAuthFailures(rateKey);
 
+  const profile = toAdminProfile(admin);
   const token = crypto.randomBytes(32).toString('hex');
   const session: AdminSession = {
-    adminId: admin.id,
-    username: admin.username,
-    fullName: admin.full_name,
+    ...profile,
+    adminId: profile.id,
     expiresAt: Date.now() + 12 * 3600 * 1000,
   };
   sessions.set(token, session);
 
   res.json({
     token,
-    admin: { username: admin.username, fullName: admin.full_name },
+    admin: profile,
   });
 });
 
 app.get('/api/auth/me', requireAdmin, (req: AuthedRequest, res: Response) => {
+  const a = req.admin!;
   res.json({
-    admin: { username: req.admin!.username, fullName: req.admin!.fullName },
+    admin: {
+      id: a.id,
+      username: a.username,
+      fullName: a.fullName,
+      role: a.role,
+      permissions: a.permissions,
+      isActive: a.isActive,
+    },
   });
 });
 
@@ -1473,8 +1644,440 @@ app.post('/api/auth/change-password', requireAdmin, (req: AuthedRequest, res: Re
 });
 
 // ============================================================================
-// PROTECTED ADMIN HRIS & PAYROLL ENDPOINTS
+// PROTECTED ADMIN HRIS & PAYROLL ENDPOINTS — RBAC ROUTE GUARDS
 // ============================================================================
+
+app.use('/api/admin', requireAdmin, autoAuditExpress);
+app.use('/api/admin/dashboard', requireAdmin, requirePermission('dashboard'));
+app.use(
+  '/api/admin/employees',
+  requireAdmin,
+  methodGuard(
+    requireAnyPermission('employees', 'schedules', 'dtr', 'payroll', 'approvals'),
+    requirePermission('employees')
+  )
+);
+app.use(
+  '/api/admin/attendance',
+  requireAdmin,
+  methodGuard(requireAnyPermission('dtr', 'payroll'), requirePermission('dtr'))
+);
+app.use('/api/admin/punch-photo', requireAdmin, requireAnyPermission('dtr', 'payroll'));
+app.use('/api/admin/requests', requireAdmin, requireAnyPermission('approvals', 'dashboard'));
+app.use('/api/admin/leaves', requireAdmin, requirePermission('approvals'));
+app.use('/api/admin/overtimes', requireAdmin, requirePermission('approvals'));
+app.use('/api/admin/corrections', requireAdmin, requirePermission('approvals'));
+app.use('/api/admin/payroll', requireAdmin, requirePermission('payroll'));
+app.use('/api/admin/holidays', requireAdmin, writeOnly(requirePermission('holidays')));
+app.use('/api/admin/settings', requireAdmin, writeOnly(requirePermission('settings')));
+app.use('/api/admin/branches', requireAdmin, writeOnly(requirePermission('settings')));
+app.use('/api/admin/departments', requireAdmin, writeOnly(requirePermission('settings')));
+app.use('/api/admin/shift-presets', requireAdmin, writeOnly(requirePermission('schedules')));
+app.use('/api/admin/schedules', requireAdmin, requirePermission('schedules'));
+app.use('/api/admin/system', requireAdmin, requireSuperAdmin);
+app.use('/api/admin/accounts', requireAdmin, requireSuperAdmin);
+app.use('/api/admin/audit-logs', requireAdmin, requireSuperAdmin);
+
+app.get('/api/admin/audit-logs', (req: AuthedRequest, res: Response) => {
+  const category = String(req.query.category ?? '').trim().toLowerCase();
+  const actor = String(req.query.actor ?? '').trim().toLowerCase();
+  const q = String(req.query.q ?? '').trim().toLowerCase();
+  const limitRaw = Number(req.query.limit ?? 50);
+  const offsetRaw = Number(req.query.offset ?? 0);
+  const limit = Number.isFinite(limitRaw) ? Math.min(200, Math.max(1, Math.floor(limitRaw))) : 50;
+  const offset = Number.isFinite(offsetRaw) ? Math.max(0, Math.floor(offsetRaw)) : 0;
+
+  const where: string[] = [];
+  const args: (string | number)[] = [];
+  if (category && category !== 'all') {
+    where.push('category = ?');
+    args.push(category);
+  }
+  if (actor && actor !== 'all') {
+    where.push('LOWER(actor_username) = ?');
+    args.push(actor);
+  }
+  if (q) {
+    const like = `%${q}%`;
+    where.push(
+      '(LOWER(summary) LIKE ? OR LOWER(actor_name) LIKE ? OR LOWER(actor_username) LIKE ? OR LOWER(action) LIKE ?)'
+    );
+    args.push(like, like, like, like);
+  }
+  const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+
+  const countRow = db
+    .prepare(`SELECT COUNT(*) as c FROM audit_logs ${whereSql}`)
+    .get(...args) as { c: number };
+  const rows = db
+    .prepare(`SELECT * FROM audit_logs ${whereSql} ORDER BY id DESC LIMIT ? OFFSET ?`)
+    .all(...args, limit, offset) as Array<{
+    id: number;
+    actor_admin_id: number | null;
+    actor_username: string;
+    actor_name: string;
+    category: AuditCategory;
+    action: string;
+    entity_type: string;
+    entity_id: string | null;
+    summary: string;
+    details_json: string | null;
+    created_at: string;
+  }>;
+  const actorRows = db
+    .prepare(
+      `SELECT actor_username, MAX(actor_name) as actor_name FROM audit_logs GROUP BY actor_username ORDER BY LOWER(actor_username) ASC`
+    )
+    .all() as Array<{ actor_username: string; actor_name: string }>;
+
+  const logs = rows.map((r) => {
+    let details: Record<string, unknown> | null = null;
+    if (r.details_json) {
+      try {
+        details = JSON.parse(r.details_json);
+      } catch {
+        details = null;
+      }
+    }
+    return {
+      id: Number(r.id),
+      actor_admin_id: r.actor_admin_id,
+      actor_username: r.actor_username,
+      actor_name: r.actor_name,
+      category: r.category,
+      action: r.action,
+      entity_type: r.entity_type,
+      entity_id: r.entity_id,
+      summary: r.summary,
+      details,
+      created_at: r.created_at,
+    };
+  });
+
+  res.json({
+    logs,
+    total: Number(countRow?.c ?? 0),
+    actors: actorRows.map((a) => ({ username: a.actor_username, fullName: a.actor_name })),
+  });
+});
+
+const USERNAME_RE = /^[a-z0-9._-]{3,32}$/;
+
+function mapAccountRow(row: {
+  id: number;
+  username: string;
+  full_name: string;
+  role: string;
+  permissions_json: string;
+  is_active: number;
+  created_at: string;
+  updated_at?: string;
+}): AdminAccountRow {
+  const role = normalizeAdminRole(row.role);
+  return {
+    id: Number(row.id),
+    username: row.username,
+    full_name: row.full_name,
+    role,
+    permissions:
+      role === 'superadmin'
+        ? [...ALL_ADMIN_PERMISSIONS]
+        : normalizePermissions(row.permissions_json),
+    is_active: Number(row.is_active) ? 1 : 0,
+    created_at: row.created_at,
+    updated_at: row.updated_at || row.created_at,
+  };
+}
+
+app.get('/api/admin/accounts', (_req: AuthedRequest, res: Response) => {
+  const rows = db
+    .prepare(
+      `SELECT id, username, full_name, role, permissions_json, is_active, created_at, updated_at
+       FROM admins
+       ORDER BY CASE WHEN role = 'superadmin' THEN 0 ELSE 1 END ASC, LOWER(username) ASC`
+    )
+    .all() as Array<{
+    id: number;
+    username: string;
+    full_name: string;
+    role: string;
+    permissions_json: string;
+    is_active: number;
+    created_at: string;
+    updated_at: string;
+  }>;
+  res.json({ accounts: rows.map(mapAccountRow) });
+});
+
+app.post('/api/admin/accounts', (req: AuthedRequest, res: Response) => {
+  const b = (req.body ?? {}) as {
+    username?: string;
+    full_name?: string;
+    password?: string;
+    role?: string;
+    permissions?: unknown;
+  };
+  const username = String(b.username ?? '').trim().toLowerCase();
+  const fullName = String(b.full_name ?? '').trim();
+  const password = String(b.password ?? '');
+  const role = normalizeAdminRole(b.role);
+  const permissions =
+    role === 'superadmin' ? [...ALL_ADMIN_PERMISSIONS] : normalizePermissions(b.permissions);
+
+  if (!USERNAME_RE.test(username)) {
+    res.status(400).json({
+      error: 'Username must be 3-32 characters (letters, numbers, dot, underscore, or hyphen).',
+    });
+    return;
+  }
+  if (!fullName) {
+    res.status(400).json({ error: 'Full name is required.' });
+    return;
+  }
+  if (password.length < 6) {
+    res.status(400).json({ error: 'Password must be at least 6 characters.' });
+    return;
+  }
+  if (role === 'staff' && permissions.length === 0) {
+    res.status(400).json({ error: 'Assign at least one section to this account.' });
+    return;
+  }
+
+  const existing = db
+    .prepare('SELECT id FROM admins WHERE LOWER(username) = ?')
+    .get(username) as { id: number } | undefined;
+  if (existing) {
+    res.status(409).json({ error: 'That username is already taken.' });
+    return;
+  }
+
+  const info = db
+    .prepare(
+      `INSERT INTO admins (username, password_hash, full_name, role, permissions_json, is_active, updated_at)
+       VALUES (?, ?, ?, ?, ?, 1, datetime('now'))`
+    )
+    .run(username, hashPassword(password), fullName, role, JSON.stringify(permissions));
+  const created = db
+    .prepare(
+      'SELECT id, username, full_name, role, permissions_json, is_active, created_at, updated_at FROM admins WHERE id = ?'
+    )
+    .get(info.lastInsertRowid) as {
+    id: number;
+    username: string;
+    full_name: string;
+    role: string;
+    permissions_json: string;
+    is_active: number;
+    created_at: string;
+    updated_at: string;
+  };
+  logAudit(req, {
+    category: 'accounts',
+    action: 'account.created',
+    entityType: 'admin_account',
+    entityId: Number(info.lastInsertRowid),
+    summary: `Created ${role === 'superadmin' ? 'Administrator' : 'staff'} account @${username} (${fullName})`,
+    details: { username, full_name: fullName, role, permissions },
+  });
+  res.status(201).json({ account: mapAccountRow(created) });
+});
+
+app.put('/api/admin/accounts/:id', (req: AuthedRequest, res: Response) => {
+  const targetId = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM admins WHERE id = ?').get(targetId) as
+    | {
+        id: number;
+        username: string;
+        full_name: string;
+        role: string;
+        permissions_json: string;
+        is_active: number;
+      }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Account not found.' });
+    return;
+  }
+
+  const b = (req.body ?? {}) as {
+    username?: string;
+    full_name?: string;
+    role?: string;
+    permissions?: unknown;
+    is_active?: boolean | number;
+  };
+  const nextUsername =
+    b.username !== undefined ? String(b.username).trim().toLowerCase() : existing.username;
+  const fullName = b.full_name !== undefined ? String(b.full_name).trim() : existing.full_name;
+  const role = b.role !== undefined ? normalizeAdminRole(b.role) : normalizeAdminRole(existing.role);
+  const isActive =
+    b.is_active !== undefined ? (Boolean(b.is_active) ? 1 : 0) : Number(existing.is_active) ? 1 : 0;
+  const permissions =
+    role === 'superadmin'
+      ? [...ALL_ADMIN_PERMISSIONS]
+      : b.permissions !== undefined
+        ? normalizePermissions(b.permissions)
+        : normalizePermissions(existing.permissions_json);
+
+  if (!USERNAME_RE.test(nextUsername)) {
+    res.status(400).json({
+      error: 'Username must be 3-32 characters (letters, numbers, dot, underscore, or hyphen).',
+    });
+    return;
+  }
+  if (nextUsername !== existing.username.toLowerCase()) {
+    const clash = db
+      .prepare('SELECT id FROM admins WHERE LOWER(username) = ? AND id != ?')
+      .get(nextUsername, targetId) as { id: number } | undefined;
+    if (clash) {
+      res.status(409).json({ error: 'That username is already taken.' });
+      return;
+    }
+  }
+
+  if (!fullName) {
+    res.status(400).json({ error: 'Full name is required.' });
+    return;
+  }
+  if (role === 'staff' && permissions.length === 0) {
+    res.status(400).json({ error: 'Assign at least one section to this account.' });
+    return;
+  }
+  if (targetId === req.admin!.adminId && (!isActive || role !== 'superadmin')) {
+    res.status(400).json({ error: 'You cannot disable or demote your own account.' });
+    return;
+  }
+  if (
+    existing.role === 'superadmin' &&
+    Boolean(existing.is_active) &&
+    (!isActive || role !== 'superadmin')
+  ) {
+    const countRow = db
+      .prepare("SELECT COUNT(*) as c FROM admins WHERE role = 'superadmin' AND is_active = 1")
+      .get() as { c: number };
+    if (countRow.c <= 1) {
+      res.status(400).json({ error: 'Cannot remove or disable the last active Administrator.' });
+      return;
+    }
+  }
+
+  db.prepare(
+    `UPDATE admins
+     SET username = ?, full_name = ?, role = ?, permissions_json = ?, is_active = ?, updated_at = datetime('now')
+     WHERE id = ?`
+  ).run(nextUsername, fullName, role, JSON.stringify(permissions), isActive, targetId);
+
+  if (!isActive) {
+    purgeAdminSessions(targetId);
+  }
+
+  const updated = db
+    .prepare(
+      'SELECT id, username, full_name, role, permissions_json, is_active, created_at, updated_at FROM admins WHERE id = ?'
+    )
+    .get(targetId) as {
+    id: number;
+    username: string;
+    full_name: string;
+    role: string;
+    permissions_json: string;
+    is_active: number;
+    created_at: string;
+    updated_at: string;
+  };
+  const actionVerb =
+    b.is_active !== undefined && Number(existing.is_active) !== isActive
+      ? isActive
+        ? 'Re-enabled'
+        : 'Disabled'
+      : 'Updated';
+  const usernameChanged = nextUsername !== existing.username;
+  logAudit(req, {
+    category: 'accounts',
+    action:
+      actionVerb === 'Disabled'
+        ? 'account.disabled'
+        : actionVerb === 'Re-enabled'
+          ? 'account.enabled'
+          : 'account.updated',
+    entityType: 'admin_account',
+    entityId: targetId,
+    summary: usernameChanged
+      ? `${actionVerb} account @${existing.username} → @${nextUsername} (${fullName})`
+      : `${actionVerb} account @${nextUsername} (${fullName})`,
+    details: {
+      previous_username: existing.username,
+      username: nextUsername,
+      role,
+      permissions,
+      is_active: Boolean(isActive),
+    },
+  });
+  res.json({ account: mapAccountRow(updated) });
+});
+
+app.post('/api/admin/accounts/:id/reset-password', (req: AuthedRequest, res: Response) => {
+  const targetId = Number(req.params.id);
+  const { new_password } = (req.body ?? {}) as { new_password?: string };
+  if (!new_password || new_password.length < 6) {
+    res.status(400).json({ error: 'New password must be at least 6 characters.' });
+    return;
+  }
+  const existing = db.prepare('SELECT id FROM admins WHERE id = ?').get(targetId);
+  if (!existing) {
+    res.status(404).json({ error: 'Account not found.' });
+    return;
+  }
+  db.prepare("UPDATE admins SET password_hash = ?, updated_at = datetime('now') WHERE id = ?").run(
+    hashPassword(new_password),
+    targetId
+  );
+  if (targetId !== req.admin!.adminId) {
+    purgeAdminSessions(targetId);
+  }
+  logAudit(req, {
+    category: 'accounts',
+    action: 'account.password_reset',
+    entityType: 'admin_account',
+    entityId: targetId,
+    summary: `Reset password for account #${targetId}`,
+  });
+  res.json({ message: 'Password reset successfully.' });
+});
+
+app.delete('/api/admin/accounts/:id', (req: AuthedRequest, res: Response) => {
+  const targetId = Number(req.params.id);
+  if (targetId === req.admin!.adminId) {
+    res.status(400).json({ error: 'You cannot delete your own account.' });
+    return;
+  }
+  const existing = db
+    .prepare('SELECT id, role, is_active FROM admins WHERE id = ?')
+    .get(targetId) as { id: number; role: string; is_active: number } | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Account not found.' });
+    return;
+  }
+  if (existing.role === 'superadmin' && Boolean(existing.is_active)) {
+    const countRow = db
+      .prepare("SELECT COUNT(*) as c FROM admins WHERE role = 'superadmin' AND is_active = 1")
+      .get() as { c: number };
+    if (countRow.c <= 1) {
+      res.status(400).json({ error: 'Cannot delete the last active Administrator.' });
+      return;
+    }
+  }
+  purgeAdminSessions(targetId);
+  db.prepare('DELETE FROM admins WHERE id = ?').run(targetId);
+  logAudit(req, {
+    category: 'accounts',
+    action: 'account.deleted',
+    entityType: 'admin_account',
+    entityId: targetId,
+    summary: `Deleted admin account #${targetId}`,
+  });
+  res.json({ ok: true });
+});
 
 app.get('/api/admin/dashboard', requireAdmin, (req: AuthedRequest, res: Response) => {
   const branchIdParam = req.query.branch_id ? Number(req.query.branch_id) : null;
@@ -2385,6 +2988,28 @@ app.patch('/api/admin/leaves/:id', requireAdmin, (req: AuthedRequest, res: Respo
     }
   });
 
+  const empRow = db.prepare('SELECT full_name FROM employees WHERE id = ?').get(leave.employee_id) as
+    | { full_name: string }
+    | undefined;
+  const verb =
+    status === 'approved' ? 'Approved' : status === 'rejected' ? 'Rejected' : 'Reopened';
+  logAudit(req, {
+    category: 'approvals',
+    action: `leave.${status}`,
+    entityType: 'leave_request',
+    entityId: id,
+    summary: `${verb} ${leave.days}-day ${leave.leave_type} leave for ${empRow?.full_name ?? `employee #${leave.employee_id}`} (${leave.start_date} to ${leave.end_date})`,
+    details: {
+      employee_name: empRow?.full_name ?? null,
+      leave_type: leave.leave_type,
+      days: leave.days,
+      previous_status: leave.status,
+      new_status: status,
+      start_date: leave.start_date,
+      end_date: leave.end_date,
+    },
+  });
+
   res.json({ ok: true });
 });
 
@@ -2395,8 +3020,10 @@ app.patch('/api/admin/overtimes/:id', requireAdmin, (req: AuthedRequest, res: Re
     res.status(400).json({ error: 'Invalid status.' });
     return;
   }
-  const ot = db.prepare('SELECT id, work_date FROM overtime_requests WHERE id = ?').get(id) as
-    | { id: number; work_date: string }
+  const ot = db
+    .prepare('SELECT id, employee_id, hours, work_date, status FROM overtime_requests WHERE id = ?')
+    .get(id) as
+    | { id: number; employee_id: number; hours: number; work_date: string; status: string }
     | undefined;
   if (!ot) {
     res.status(404).json({ error: 'Overtime request not found.' });
@@ -2409,6 +3036,25 @@ app.patch('/api/admin/overtimes/:id', requireAdmin, (req: AuthedRequest, res: Re
     return;
   }
   db.prepare('UPDATE overtime_requests SET status = ? WHERE id = ?').run(status, id);
+  const otEmp = db.prepare('SELECT full_name FROM employees WHERE id = ?').get(ot.employee_id) as
+    | { full_name: string }
+    | undefined;
+  const otVerb =
+    status === 'approved' ? 'Approved' : status === 'rejected' ? 'Rejected' : 'Reopened';
+  logAudit(req, {
+    category: 'approvals',
+    action: `overtime.${status}`,
+    entityType: 'overtime_request',
+    entityId: id,
+    summary: `${otVerb} ${ot.hours}h overtime request for ${otEmp?.full_name ?? `employee #${ot.employee_id}`} (${ot.work_date})`,
+    details: {
+      employee_name: otEmp?.full_name ?? null,
+      hours: ot.hours,
+      work_date: ot.work_date,
+      previous_status: ot.status,
+      new_status: status,
+    },
+  });
   res.json({ ok: true });
 });
 
@@ -2542,6 +3188,27 @@ app.patch('/api/admin/corrections/:id', requireAdmin, (req: AuthedRequest, res: 
         }
       }
     }
+  });
+
+  const corrEmp = db.prepare('SELECT full_name FROM employees WHERE id = ?').get(corr.employee_id) as
+    | { full_name: string }
+    | undefined;
+  const corrVerb =
+    status === 'approved' ? 'Approved' : status === 'rejected' ? 'Rejected' : 'Reopened';
+  logAudit(req, {
+    category: 'approvals',
+    action: `correction.${status}`,
+    entityType: 'time_correction_request',
+    entityId: id,
+    summary: `${corrVerb} ${corr.field}${corr.requested_time ? ` (${corr.requested_time})` : ''} correction for ${corrEmp?.full_name ?? `employee #${corr.employee_id}`} (${corr.work_date})`,
+    details: {
+      employee_name: corrEmp?.full_name ?? null,
+      field: corr.field,
+      requested_time: corr.requested_time,
+      work_date: corr.work_date,
+      previous_status: corr.status,
+      new_status: status,
+    },
   });
 
   res.json({ ok: true });

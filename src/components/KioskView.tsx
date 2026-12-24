@@ -215,7 +215,6 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
   const [companyName, setCompanyName] = useState('FLOW Lounge & Bar');
   const [branches, setBranches] = useState<KioskBranch[]>([]);
   const [selectedBranchId, setSelectedBranchId] = useState<number | null>(null);
-  const [searchAllBranches, setSearchAllBranches] = useState(false);
   const [rememberMe, setRememberMe] = useState(false);
   const rememberedAppliedRef = useRef(false);
   const [photoPolicy, setPhotoPolicy] = useState<PhotoPolicy>(DEFAULT_PHOTO_POLICY);
@@ -388,7 +387,7 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
       setBranches(nextBranches);
       setEmployees(data.employees);
 
-      // Initialize branch from URL (?branch=id-or-name), saved device preference, or first branch
+      // Only lock branch context if explicitly opened via URL (?branch=id-or-name)
       if (nextBranches.length > 0) {
         setSelectedBranchId((prev) => {
           if (prev && nextBranches.some((b) => b.id === prev)) return prev;
@@ -404,18 +403,7 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
             );
             if (byName) return byName.id;
           }
-          try {
-            const raw = window.localStorage.getItem(REMEMBERED_USER_KEY);
-            if (raw) {
-              const saved = JSON.parse(raw) as { branchId?: number; employeeId?: number };
-              if (saved.branchId && nextBranches.some((b) => b.id === saved.branchId)) {
-                return saved.branchId;
-              }
-            }
-          } catch {
-            // ignore storage errors
-          }
-          return nextBranches[0].id;
+          return null;
         });
       }
 
@@ -557,18 +545,11 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
     [branches, selectedBranchId]
   );
 
-  const branchScopedEmployees = useMemo(() => {
-    if (searchAllBranches || !selectedBranchId || branches.length <= 1) {
-      return employees;
-    }
-    return employees.filter((e) => e.branch_id === selectedBranchId);
-  }, [employees, searchAllBranches, selectedBranchId, branches.length]);
-
   const filteredEmployees = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = !q
-      ? branchScopedEmployees
-      : branchScopedEmployees.filter(
+      ? employees
+      : employees.filter(
           (e) =>
             e.full_name.toLowerCase().includes(q) ||
             e.employee_code.toLowerCase().includes(q) ||
@@ -576,22 +557,18 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
             (e.branch_name ?? '').toLowerCase().includes(q)
         );
     return list.slice(0, 8);
-  }, [branchScopedEmployees, search]);
+  }, [employees, search]);
 
   useEffect(() => {
     setHighlightedIdx(0);
-  }, [search, selectedBranchId, searchAllBranches]);
+  }, [search]);
 
   const liveCounts = useMemo(() => {
-    const scope =
-      selectedBranchId && branches.length > 1
-        ? employees.filter((e) => e.branch_id === selectedBranchId)
-        : employees;
-    const onShift = scope.filter(
+    const onShift = employees.filter(
       (e) => e.today_status === 'Clocked In' || e.today_status === 'On Break'
     ).length;
-    return { onShift, total: scope.length };
-  }, [employees, selectedBranchId, branches.length]);
+    return { onShift, total: employees.length };
+  }, [employees]);
 
   const timeParts = now
     .toLocaleTimeString('en-PH', {
@@ -1537,42 +1514,6 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
             {/* Spotlight Search Bar — Only shown in Idle Centered state */}
             {!isEngaged && (
               <div ref={searchWrapRef} className="relative mx-auto mt-10 w-full max-w-md text-left">
-                {/* Branch Selector (multi-branch support + QR/URL pre-selection) */}
-                {branches.length > 0 && (
-                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                    <label
-                      htmlFor="kiosk-branch-select"
-                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-secondary)]"
-                    >
-                      <MapPin className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
-                      Branch
-                    </label>
-                    {branches.length > 1 ? (
-                      <select
-                        id="kiosk-branch-select"
-                        value={selectedBranchId ?? ''}
-                        onChange={(e) => {
-                          setSelectedBranchId(Number(e.target.value));
-                          setSearchAllBranches(false);
-                          setSearch('');
-                          setDropdownOpen(false);
-                        }}
-                        className="hris-input rounded-xl px-3 py-1.5 text-xs font-semibold"
-                      >
-                        {branches.map((b) => (
-                          <option key={b.id} value={b.id}>
-                            {b.name}
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <span className="rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] px-2.5 py-1 text-xs font-semibold text-[var(--ink)]">
-                        {branches[0].name}
-                      </span>
-                    )}
-                  </div>
-                )}
-
                 <label htmlFor="kiosk-spotlight-search" className="sr-only">
                   Search your name or employee code
                 </label>
@@ -1671,7 +1612,7 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                             </p>
                             <p className="truncate text-xs text-[var(--ink-muted)]">
                               {emp.position} · {emp.employee_code}
-                              {emp.branch_name && searchAllBranches ? ` · ${emp.branch_name}` : ''} · Shift {emp.shift_start}–
+                              {emp.branch_name && branches.length > 1 ? ` · ${emp.branch_name}` : ''} · Shift {emp.shift_start}–
                               {emp.shift_end}
                             </p>
                           </div>
@@ -1692,17 +1633,6 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                   <p className="text-xs text-[var(--ink-muted)]">
                     Select your name to clock in, check your DTR, view payslips, or file a request
                   </p>
-                  {branches.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => setSearchAllBranches((v) => !v)}
-                      className="inline-flex min-h-[44px] sm:min-h-0 items-center text-xs font-semibold text-[var(--accent)] hover:underline"
-                    >
-                      {searchAllBranches
-                        ? `Showing all branches · Back to ${selectedBranch?.name ?? 'branch'}`
-                        : 'Covering another branch? Search all branches'}
-                    </button>
-                  )}
                 </div>
               </div>
             )}
@@ -1721,7 +1651,9 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                   </div>
                   <p className="mt-0.5 truncate text-xs text-[var(--ink-muted)]">
                     {activeEmployee.position} · Shift {activeEmployee.shift_start}–{activeEmployee.shift_end}
-                    {selectedBranch ? ` · ${selectedBranch.name}` : ''}
+                    {selectedBranch?.name || activeEmployee.branch_name
+                      ? ` · ${selectedBranch?.name ?? activeEmployee.branch_name}`
+                      : ''}
                   </p>
                 </div>
                 <button
@@ -1750,12 +1682,13 @@ export function KioskView({ onOpenAdminLogin, adminLoginOpen = false }: KioskVie
                     <Clock className="h-3.5 w-3.5 text-[var(--ink-muted)]" aria-hidden="true" />
                     Shift {activeEmployee.shift_start} – {activeEmployee.shift_end}
                   </p>
-                  {selectedBranch && (
+                  {(selectedBranch?.name || activeEmployee.branch_name) && (
                     <p className="mt-1 inline-flex items-center gap-1.5 text-xs text-[var(--ink-secondary)]">
                       <MapPin className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
                       <span>
-                        {selectedBranch.name}
-                        {activeEmployee.branch_id &&
+                        {selectedBranch?.name ?? activeEmployee.branch_name}
+                        {selectedBranch &&
+                        activeEmployee.branch_id &&
                         activeEmployee.branch_id !== selectedBranch.id
                           ? ' (Covering)'
                           : ''}

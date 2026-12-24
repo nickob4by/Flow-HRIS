@@ -1,8 +1,10 @@
 import { Hono } from 'hono';
 import { toPhtDate } from '../phPayroll.ts';
 import {
+  autoAuditMiddleware,
   getSettings,
   requireAdmin,
+  requirePermission,
   type AppBindings,
   type AppVariables,
 } from '../edgeContext.ts';
@@ -10,7 +12,21 @@ import type { Branch, CompanySettings, Holiday, ShiftPreset, ShiftSchedule } fro
 
 export const adminConfigRoutes = new Hono<{ Bindings: AppBindings; Variables: AppVariables }>();
 
-adminConfigRoutes.use('*', requireAdmin);
+adminConfigRoutes.use('*', requireAdmin, autoAuditMiddleware);
+
+const writeOnly = (mw: ReturnType<typeof requirePermission>) => {
+  return (c: Parameters<typeof mw>[0], next: Parameters<typeof mw>[1]) => {
+    if (c.req.method === 'GET' || c.req.method === 'HEAD') return next();
+    return mw(c, next);
+  };
+};
+
+adminConfigRoutes.use('/holidays*', writeOnly(requirePermission('holidays')));
+adminConfigRoutes.use('/settings*', writeOnly(requirePermission('settings')));
+adminConfigRoutes.use('/branches*', writeOnly(requirePermission('settings')));
+adminConfigRoutes.use('/departments*', writeOnly(requirePermission('settings')));
+adminConfigRoutes.use('/shift-presets*', writeOnly(requirePermission('schedules')));
+adminConfigRoutes.use('/schedules*', requirePermission('schedules'));
 
 // --- PH HOLIDAYS ---
 

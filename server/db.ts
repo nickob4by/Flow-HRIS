@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { computeAttendanceMetrics, toPhtDate } from './phPayroll.ts';
-import type { CompanySettings, Employee } from './types.ts';
+import { ALL_ADMIN_PERMISSIONS, type CompanySettings, type Employee } from './types.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(__dirname, '..', 'data');
@@ -347,6 +347,58 @@ const MIGRATIONS: Migration[] = [
       ensureColumn('attendance_logs', 'hr_discipline_note', "TEXT NOT NULL DEFAULT ''");
     },
   },
+  {
+    version: 13,
+    name: 'admin_accounts_rbac',
+    up: () => {
+      ensureColumn('admins', 'role', "TEXT NOT NULL DEFAULT 'staff'");
+      ensureColumn('admins', 'permissions_json', "TEXT NOT NULL DEFAULT '[]'");
+      ensureColumn('admins', 'is_active', 'INTEGER NOT NULL DEFAULT 1');
+      ensureColumn('admins', 'updated_at', "TEXT NOT NULL DEFAULT ''");
+
+      const existingSuper = db
+        .prepare("SELECT id FROM admins WHERE role = 'superadmin' LIMIT 1")
+        .get() as { id: number } | undefined;
+      if (!existingSuper) {
+        const target =
+          (db.prepare("SELECT id FROM admins WHERE LOWER(username) = 'admin' LIMIT 1").get() as
+            | { id: number }
+            | undefined) ??
+          (db.prepare('SELECT id FROM admins ORDER BY id ASC LIMIT 1').get() as
+            | { id: number }
+            | undefined);
+        if (target) {
+          db.prepare(
+            "UPDATE admins SET role = 'superadmin', permissions_json = ?, is_active = 1, updated_at = datetime('now') WHERE id = ?"
+          ).run(JSON.stringify(ALL_ADMIN_PERMISSIONS), target.id);
+        }
+      }
+    },
+  },
+  {
+    version: 14,
+    name: 'admin_audit_logs',
+    up: () => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS audit_logs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          actor_admin_id INTEGER,
+          actor_username TEXT NOT NULL,
+          actor_name TEXT NOT NULL,
+          category TEXT NOT NULL,
+          action TEXT NOT NULL,
+          entity_type TEXT NOT NULL DEFAULT '',
+          entity_id TEXT,
+          summary TEXT NOT NULL,
+          details_json TEXT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_audit_logs_category ON audit_logs(category);
+        CREATE INDEX IF NOT EXISTS idx_audit_logs_actor ON audit_logs(actor_username);
+      `);
+    },
+  },
 ];
 
 function runMigrations(): void {
@@ -428,8 +480,29 @@ export function initDatabase(): void {
       username TEXT NOT NULL UNIQUE,
       password_hash TEXT NOT NULL,
       full_name TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'staff',
+      permissions_json TEXT NOT NULL DEFAULT '[]',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS audit_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      actor_admin_id INTEGER,
+      actor_username TEXT NOT NULL,
+      actor_name TEXT NOT NULL,
+      category TEXT NOT NULL,
+      action TEXT NOT NULL,
+      entity_type TEXT NOT NULL DEFAULT '',
+      entity_id TEXT,
+      summary TEXT NOT NULL,
+      details_json TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_category ON audit_logs(category);
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_actor ON audit_logs(actor_username);
 
     CREATE TABLE IF NOT EXISTS branches (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -650,17 +723,41 @@ function seedDefaults(): void {
   if (!hasAdmin) {
     const initialPassword = process.env.HRIS_ADMIN_PASSWORD?.trim() || 'admin123';
     db.prepare(
-      'INSERT INTO admins (username, password_hash, full_name) VALUES (?, ?, ?)'
-    ).run('admin', hashPassword(initialPassword), 'HR Administrator');
+      "INSERT INTO admins (username, password_hash, full_name, role, permissions_json, is_active, updated_at) VALUES (?, ?, ?, 'superadmin', ?, 1, datetime('now'))"
+    ).run(
+      'admin',
+      hashPassword(initialPassword),
+      'HR Administrator',
+      JSON.stringify(ALL_ADMIN_PERMISSIONS)
+    );
     if (initialPassword === 'admin123') {
       console.warn(
         '[SECURITY] Default admin password ("admin123") is active. Change it in Settings -> Admin Password.'
       );
     }
-  } else if (verifyPassword('admin123', hasAdmin.password_hash)) {
-    console.warn(
-      '[SECURITY] Admin account is still using the default password ("admin123"). Change it in Settings -> Admin Password.'
-    );
+  } else {
+    const hasSuper = db
+      .prepare("SELECT id FROM admins WHERE role = 'superadmin' AND is_active = 1 LIMIT 1")
+      .get();
+    if (!hasSuper) {
+      const target =
+        (db.prepare("SELECT id FROM admins WHERE LOWER(username) = 'admin' LIMIT 1").get() as
+          | { id: number }
+          | undefined) ??
+        (db.prepare('SELECT id FROM admins ORDER BY id ASC LIMIT 1').get() as
+          | { id: number }
+          | undefined);
+      if (target) {
+        db.prepare(
+          "UPDATE admins SET role = 'superadmin', permissions_json = ?, is_active = 1, updated_at = datetime('now') WHERE id = ?"
+        ).run(JSON.stringify(ALL_ADMIN_PERMISSIONS), target.id);
+      }
+    }
+    if (verifyPassword('admin123', hasAdmin.password_hash)) {
+      console.warn(
+        '[SECURITY] Admin account is still using the default password ("admin123"). Change it in Settings -> Admin Password.'
+      );
+    }
   }
 
   // 3. Seed 2026 Philippine Regular & Special Non-Working Holidays

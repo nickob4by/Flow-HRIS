@@ -38,6 +38,7 @@ export async function apiFetch<T>(
   if (!res.ok) {
     if (res.status === 401 && auth) {
       setAdminToken(null);
+      window.dispatchEvent(new CustomEvent('flow-hris:unauthorized'));
     }
     throw new Error((data as { error?: string }).error ?? `Request failed (${res.status})`);
   }

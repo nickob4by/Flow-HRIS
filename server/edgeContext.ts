@@ -12,13 +12,19 @@ import {
   type R2BucketLike,
 } from './edgePhotoStorage.ts';
 import { toPhtDate } from './phPayroll.ts';
-import type {
-  AttendanceLog,
-  CompanySettings,
-  Employee,
-  PhotoPolicy,
-  PunchAction,
-  ShiftSchedule,
+import {
+  hasAdminPermission,
+  hasAnyAdminPermission,
+  toAdminProfile,
+  type AdminPermission,
+  type AdminRole,
+  type AttendanceLog,
+  type AuditCategory,
+  type CompanySettings,
+  type Employee,
+  type PhotoPolicy,
+  type PunchAction,
+  type ShiftSchedule,
 } from './types.ts';
 
 export interface AppBindings {
@@ -31,9 +37,13 @@ export interface AppBindings {
 
 export interface AdminSession {
   token: string;
+  id: number;
   adminId: number;
   username: string;
   fullName: string;
+  role: AdminRole;
+  permissions: AdminPermission[];
+  isActive: boolean;
   expiresAt: number;
 }
 
@@ -42,6 +52,7 @@ export interface AppVariables {
   photos: EdgePhotoStorage;
   photoBackend: 'r2' | 'turso';
   admin?: AdminSession;
+  auditLogged?: boolean;
 }
 
 export type AppContext = Context<{ Bindings: AppBindings; Variables: AppVariables }>;
@@ -262,24 +273,304 @@ export async function requireAdmin(c: AppContext, next: Next): Promise<Response 
   const row = await db.get<{
     token: string;
     admin_id: number;
+    expires_at: number;
     username: string;
     full_name: string;
-    expires_at: number;
-  }>('SELECT * FROM admin_sessions WHERE token = ?', [token]);
+    role: string;
+    permissions_json: string;
+    is_active: number;
+  }>(
+    `SELECT s.token, s.admin_id, s.expires_at, a.username, a.full_name, a.role, a.permissions_json, a.is_active
+     FROM admin_sessions s
+     JOIN admins a ON a.id = s.admin_id
+     WHERE s.token = ?`,
+    [token]
+  );
 
-  if (!row || Number(row.expires_at) < Date.now()) {
+  if (!row || Number(row.expires_at) < Date.now() || !row.is_active) {
     if (row) {
       await db.run('DELETE FROM admin_sessions WHERE token = ?', [token]);
     }
-    return c.json({ error: 'Session expired. Please sign in again.' }, 401);
+    return c.json(
+      {
+        error:
+          row && !row.is_active
+            ? 'This account has been disabled. Contact an administrator.'
+            : 'Session expired. Please sign in again.',
+      },
+      401
+    );
   }
+
+  const profile = toAdminProfile({
+    id: Number(row.admin_id),
+    username: row.username,
+    full_name: row.full_name,
+    role: row.role,
+    permissions_json: row.permissions_json,
+    is_active: row.is_active,
+  });
 
   c.set('admin', {
     token: row.token,
-    adminId: Number(row.admin_id),
-    username: row.username,
-    fullName: row.full_name,
+    adminId: profile.id,
+    ...profile,
     expiresAt: Number(row.expires_at),
   });
   await next();
+}
+
+export async function requireSuperAdmin(
+  c: AppContext,
+  next: Next
+): Promise<Response | void> {
+  const admin = c.get('admin');
+  if (!admin || admin.role !== 'superadmin') {
+    return c.json({ error: 'Administrator access is required for this action.' }, 403);
+  }
+  await next();
+}
+
+export function requirePermission(perm: AdminPermission) {
+  return async (c: AppContext, next: Next): Promise<Response | void> => {
+    const admin = c.get('admin');
+    if (!hasAdminPermission(admin, perm)) {
+      return c.json({ error: 'You do not have permission to access this section.' }, 403);
+    }
+    await next();
+  };
+}
+
+export function requireAnyPermission(...perms: AdminPermission[]) {
+  return async (c: AppContext, next: Next): Promise<Response | void> => {
+    const admin = c.get('admin');
+    if (!hasAnyAdminPermission(admin, perms)) {
+      return c.json({ error: 'You do not have permission to access this section.' }, 403);
+    }
+    await next();
+  };
+}
+
+export interface AuditInput {
+  category: AuditCategory;
+  action: string;
+  entityType?: string;
+  entityId?: string | number | null;
+  summary: string;
+  details?: Record<string, unknown> | null;
+}
+
+export async function logAudit(c: AppContext, input: AuditInput): Promise<void> {
+  c.set('auditLogged', true);
+  try {
+    const admin = c.get('admin');
+    if (!admin) return;
+    await c.get('db').run(
+      `INSERT INTO audit_logs (actor_admin_id, actor_username, actor_name, category, action, entity_type, entity_id, summary, details_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        admin.adminId,
+        admin.username,
+        admin.fullName,
+        input.category,
+        input.action,
+        input.entityType ?? '',
+        input.entityId !== undefined && input.entityId !== null ? String(input.entityId) : null,
+        input.summary,
+        input.details ? JSON.stringify(input.details) : null,
+        new Date().toISOString(),
+      ]
+    );
+  } catch (err) {
+    console.warn('[AUDIT] Failed to write audit log:', (err as Error).message);
+  }
+}
+
+const SENSITIVE_AUDIT_KEYS = /password|pin|token|secret|proof_image|photo/i;
+
+export function sanitizeAuditPayload(raw: unknown): Record<string, unknown> | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (SENSITIVE_AUDIT_KEYS.test(k)) {
+      out[k] = '[redacted]';
+    } else if (typeof v === 'string' && (v.startsWith('data:image/') || v.length > 160)) {
+      out[k] = v.startsWith('data:image/') ? '[image]' : `${v.slice(0, 120)}...`;
+    } else if (Array.isArray(v)) {
+      out[k] = v.length > 12 ? `[${v.length} items]` : v;
+    } else {
+      out[k] = v;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+export function classifyAuditPath(path: string, method: string): {
+  category: AuditCategory;
+  action: string;
+  entityType: string;
+  entityId: string | null;
+  summary: string;
+} {
+  const clean = path.replace(/^\/api\/admin\/?/, '').split('?')[0];
+  const parts = clean.split('/').filter(Boolean);
+  const head = parts[0] ?? 'admin';
+  const idMatch = parts.find((p) => /^\d+$/.test(p)) ?? null;
+  const verb =
+    method === 'POST' ? 'Created' : method === 'DELETE' ? 'Deleted' : 'Updated';
+
+  if (head === 'employees') {
+    if (parts.includes('pin')) {
+      return {
+        category: 'employees',
+        action: 'employee.pin_reset',
+        entityType: 'employee',
+        entityId: idMatch,
+        summary: `Reset kiosk PIN for employee #${idMatch ?? '?'}`,
+      };
+    }
+    return {
+      category: 'employees',
+      action: `employee.${method.toLowerCase()}`,
+      entityType: 'employee',
+      entityId: idMatch,
+      summary: `${verb} employee${idMatch ? ` #${idMatch}` : ''}`,
+    };
+  }
+  if (head === 'attendance') {
+    return {
+      category: 'dtr',
+      action: parts.includes('undertime') ? 'dtr.undertime_review' : `dtr.${method.toLowerCase()}`,
+      entityType: 'attendance_log',
+      entityId: idMatch,
+      summary: parts.includes('undertime')
+        ? `Reviewed undertime for attendance log #${idMatch ?? '?'}`
+        : `${verb} attendance log${idMatch ? ` #${idMatch}` : ''}`,
+    };
+  }
+  if (head === 'payroll') {
+    if (parts.includes('finalize')) {
+      return {
+        category: 'payroll',
+        action: 'payroll.finalized',
+        entityType: 'payroll_run',
+        entityId: idMatch,
+        summary: `Finalized payroll run #${idMatch ?? '?'}`,
+      };
+    }
+    if (parts.includes('run')) {
+      return {
+        category: 'payroll',
+        action: 'payroll.created',
+        entityType: 'payroll_run',
+        entityId: null,
+        summary: 'Generated a new payroll run',
+      };
+    }
+    if (parts.includes('items')) {
+      return {
+        category: 'payroll',
+        action: 'payroll.item_adjusted',
+        entityType: 'payroll_item',
+        entityId: parts[parts.length - 1] ?? idMatch,
+        summary: `Adjusted payroll item in run #${idMatch ?? '?'}`,
+      };
+    }
+    if (parts.includes('mark-all-adjusted')) {
+      return {
+        category: 'payroll',
+        action: 'payroll.mark_all_adjusted',
+        entityType: 'payroll_run',
+        entityId: idMatch,
+        summary: `Marked all items as adjusted in payroll run #${idMatch ?? '?'}`,
+      };
+    }
+    return {
+      category: 'payroll',
+      action: `payroll.${method.toLowerCase()}`,
+      entityType: 'payroll_run',
+      entityId: idMatch,
+      summary: `${verb} payroll run${idMatch ? ` #${idMatch}` : ''}`,
+    };
+  }
+  if (head === 'schedules' || head === 'shift-presets') {
+    const sub = parts[1] && !/^\d+$/.test(parts[1]) ? ` (${parts[1]})` : '';
+    return {
+      category: 'schedules',
+      action: `${head}.${method.toLowerCase()}`,
+      entityType: head === 'schedules' ? 'schedule' : 'shift_preset',
+      entityId: idMatch,
+      summary: `${verb} ${head === 'schedules' ? 'shift schedule' : 'shift preset'}${sub}${idMatch ? ` #${idMatch}` : ''}`,
+    };
+  }
+  if (head === 'holidays') {
+    return {
+      category: 'holidays',
+      action: `holiday.${method.toLowerCase()}`,
+      entityType: 'holiday',
+      entityId: idMatch,
+      summary: `${verb} holiday${idMatch ? ` #${idMatch}` : ''}`,
+    };
+  }
+  if (head === 'branches' || head === 'departments' || head === 'settings') {
+    return {
+      category: 'settings',
+      action: `${head}.${method.toLowerCase()}`,
+      entityType: head,
+      entityId: idMatch,
+      summary: `${verb} ${head === 'settings' ? 'company & payroll settings' : head.slice(0, -1)}${idMatch ? ` #${idMatch}` : ''}`,
+    };
+  }
+  if (head === 'accounts') {
+    return {
+      category: 'accounts',
+      action: `account.${method.toLowerCase()}`,
+      entityType: 'admin_account',
+      entityId: idMatch,
+      summary: `${verb} admin account${idMatch ? ` #${idMatch}` : ''}`,
+    };
+  }
+  if (head === 'system') {
+    return {
+      category: 'system',
+      action: `system.${parts[1] ?? method.toLowerCase()}`,
+      entityType: 'system',
+      entityId: null,
+      summary: `${verb} system action (${parts[1] ?? clean})`,
+    };
+  }
+  return {
+    category: 'settings',
+    action: `${head}.${method.toLowerCase()}`,
+    entityType: head,
+    entityId: idMatch,
+    summary: `${verb} ${clean}`,
+  };
+}
+
+export async function autoAuditMiddleware(c: AppContext, next: Next): Promise<Response | void> {
+  const method = c.req.method.toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+    await next();
+    return;
+  }
+  let bodySnapshot: Record<string, unknown> | null = null;
+  try {
+    const cloned = await c.req.raw.clone().json().catch(() => null);
+    bodySnapshot = sanitizeAuditPayload(cloned);
+  } catch {
+    bodySnapshot = null;
+  }
+  await next();
+  if (!c.get('auditLogged') && c.res.status >= 200 && c.res.status < 300) {
+    const meta = classifyAuditPath(c.req.path, method);
+    await logAudit(c, {
+      category: meta.category,
+      action: meta.action,
+      entityType: meta.entityType,
+      entityId: meta.entityId,
+      summary: meta.summary,
+      details: bodySnapshot,
+    });
+  }
 }
